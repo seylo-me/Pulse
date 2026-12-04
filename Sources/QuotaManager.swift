@@ -482,6 +482,39 @@ class QuotaManager: ObservableObject {
         }
         
         guard let httpPort = activePort, let csrfToken = activeToken else { return }
+        
+        // 1. Fetch live user profile status (captures account switching, email, name, and plan dynamically)
+        if let userStatusUrl = URL(string: "http://127.0.0.1:\(httpPort)/exa.language_server_pb.LanguageServerService/GetUserStatus") {
+            var uReq = URLRequest(url: userStatusUrl)
+            uReq.httpMethod = "POST"
+            uReq.timeoutInterval = 3.5
+            uReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            uReq.setValue(csrfToken, forHTTPHeaderField: "x-codeium-csrf-token")
+            uReq.httpBody = "{}".data(using: .utf8)
+            URLSession.shared.dataTask(with: uReq) { [weak self] uData, _, _ in
+                guard let self = self, let uData = uData,
+                      let uJson = try? JSONSerialization.jsonObject(with: uData) as? [String: Any],
+                      let status = uJson["userStatus"] as? [String: Any] else { return }
+                
+                let email = status["email"] as? String ?? ""
+                let name = status["name"] as? String ?? ""
+                let planInfo = (status["planStatus"] as? [String: Any])?["planInfo"] as? [String: Any]
+                let planName = planInfo?["planName"] as? String ?? "Pro"
+                
+                DispatchQueue.main.async {
+                    if !email.isEmpty {
+                        self.rawAccountEmail = email
+                        self.rawAccountName = name
+                        self.rawAccountPlan = "Google AI \(planName)"
+                        self.antigravityProfile.accountEmail = name.isEmpty ? email : "\(name) (\(email))"
+                        self.antigravityProfile.accountType = "\(self.rawAccountPlan) · Personal Google account"
+                        self.antigravityProfile.isActive = true
+                    }
+                }
+            }.resume()
+        }
+        
+        // 2. Fetch live model quotas
         guard let url = URL(string: "http://127.0.0.1:\(httpPort)/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary") else { return }
         
         var request = URLRequest(url: url)

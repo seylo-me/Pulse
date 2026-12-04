@@ -62,7 +62,14 @@ final class LaunchAtLoginManager {
         
         // 2. Universal macOS System Events Login Item (Guarantees reliability across macOS)
         let bundlePath = Bundle.main.bundlePath
+        
+        // Guard: Only register when running as an actual .app bundle.
+        // Prevents bare binary/dev builds from registering the build directory folder as a login item.
         if enabled {
+            guard bundlePath.hasSuffix(".app") else {
+                NSLog("Pulse: Skipping login item registration during dev/CLI run (not a .app bundle: \(bundlePath))")
+                return
+            }
             let script = """
             tell application "System Events"
                 set pulseItems to (every login item whose name is "Pulse")

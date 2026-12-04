@@ -764,20 +764,45 @@ class SystemMonitor: ObservableObject {
         return (usedGB, totalGB)
     }
     
-    // MARK: - Network Speed & Totals (Real Bytes, Zero Mock)
+    // MARK: - Network Speed & Totals (Real Physical Interfaces Only, Prevents TUN/VPN Double-Counting)
     private func getNetworkSpeed() -> (Double, Double) {
+        let now = Date()
+        let rawElapsed = now.timeIntervalSince(prevNetTime)
+        if prevNetBytes.up > 0 && rawElapsed < 0.4 {
+            return (snapshot.uploadSpeed, snapshot.downloadSpeed)
+        }
+        
         var ifaddrs: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddrs) == 0 else { return (0.0, 0.0) }
         defer { freeifaddrs(ifaddrs) }
         
+        // Prefer active physical interfaces reported by NWPathMonitor (excludes utun*, awdl0, bridge0, T2 iBridge, lo0)
+        let activePhysicalNames = Set(
+            pathMonitor.currentPath.availableInterfaces
+                .filter { $0.type == .wifi || $0.type == .wiredEthernet || $0.type == .cellular }
+                .map { $0.name }
+        )
+        
         var totalUp: UInt64 = 0
         var totalDown: UInt64 = 0
+        var countedIfaces = Set<String>()
         
         var ptr = ifaddrs
         while let iface = ptr {
             if let data = iface.pointee.ifa_data {
                 let name = String(cString: iface.pointee.ifa_name)
-                if !name.hasPrefix("lo") {
+                let flags = Int32(iface.pointee.ifa_flags)
+                let isUpAndRunning = (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0
+                
+                let shouldCount: Bool
+                if !activePhysicalNames.isEmpty {
+                    shouldCount = activePhysicalNames.contains(name)
+                } else {
+                    shouldCount = isUpAndRunning && (name.hasPrefix("en") || name.hasPrefix("pdp_ip"))
+                }
+                
+                if shouldCount && !countedIfaces.contains(name) {
+                    countedIfaces.insert(name)
                     let netData = data.assumingMemoryBound(to: if_data.self)
                     totalUp   += UInt64(netData.pointee.ifi_obytes)
                     totalDown += UInt64(netData.pointee.ifi_ibytes)
@@ -786,21 +811,17 @@ class SystemMonitor: ObservableObject {
             ptr = iface.pointee.ifa_next
         }
         
-        let now = Date()
-        let elapsed = max(0.5, now.timeIntervalSince(prevNetTime))
+        let elapsed = max(0.5, rawElapsed)
         
         var upSpeed: Double = 0.0
         var downSpeed: Double = 0.0
         
-        if prevNetBytes.up > 0 {
-            let upDiff   = totalUp   > prevNetBytes.up   ? totalUp   - prevNetBytes.up   : 0
-            let downDiff = totalDown > prevNetBytes.down ? totalDown - prevNetBytes.down : 0
+        if prevNetBytes.up > 0 || prevNetBytes.down > 0 {
+            let upDiff   = totalUp   >= prevNetBytes.up   ? totalUp   - prevNetBytes.up   : 0
+            let downDiff = totalDown >= prevNetBytes.down ? totalDown - prevNetBytes.down : 0
             
-            let calculatedUp = Double(upDiff) / elapsed / 1024.0
-            let calculatedDown = Double(downDiff) / elapsed / 1024.0
-            
-            upSpeed = calculatedUp
-            downSpeed = calculatedDown
+            upSpeed   = Double(upDiff) / elapsed / 1024.0
+            downSpeed = Double(downDiff) / elapsed / 1024.0
             
             totalUpBytes   += upDiff
             totalDownBytes += downDiff
