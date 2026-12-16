@@ -33,7 +33,7 @@ final class UpdateManager: ObservableObject {
     static let shared = UpdateManager()
     
     static var currentVersion: String {
-        return (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.5.7"
+        return (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.5.8"
     }
     
     @Published var hasUpdate: Bool = false
@@ -136,15 +136,6 @@ final class UpdateManager: ObservableObject {
                             pickedAssetUrl = intelZip.browserDownloadUrl
                         }
                         #endif
-                        if pickedAssetUrl == nil {
-                            if let universalZip = assets.first(where: { $0.name.lowercased().contains("universal") && $0.name.hasSuffix(".zip") }) {
-                                pickedAssetUrl = universalZip.browserDownloadUrl
-                            } else if let anyZip = assets.first(where: { $0.name.hasSuffix(".zip") }) {
-                                pickedAssetUrl = anyZip.browserDownloadUrl
-                            } else if let universalDmg = assets.first(where: { $0.name.lowercased().contains("universal") && $0.name.hasSuffix(".dmg") }) {
-                                pickedAssetUrl = universalDmg.browserDownloadUrl
-                            }
-                        }
                     }
                     self.downloadUrl = pickedAssetUrl ?? ""
                     

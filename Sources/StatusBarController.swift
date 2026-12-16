@@ -73,33 +73,66 @@ struct ScreenAdaptiveProfile {
     // 💻 笔记本专属紧凑模式 (Compact Profile) - 用于 MacBook 小屏
     // 宽度 330 pt，高度 500 pt（严丝合缝紧凑贴合，无底部多余空隙）
     static let compact = ScreenAdaptiveProfile(
-        panelWidth: 330,
-        systemPanelHeight: 500,
+        panelWidth: 380,
+        systemPanelHeight: 560,
         isCompact: true
     )
     
-    // 🖥️ 台式机与大屏专属标准模式 (Standard Profile) - 用于 27" 5K iMac / 外接 4K/5K 显示器
-    // 宽度 360 pt，高度 532 pt（精准包裹 5 张卡片与底部版本号，消除底部多余空白）
+    // 🖥️ 台式机与大屏专属标准模式 (Dashboard V2 规范: 400pt 宽度)
     static let standard = ScreenAdaptiveProfile(
-        panelWidth: 360,
-        systemPanelHeight: 532,
+        panelWidth: 400,
+        systemPanelHeight: 590,
         isCompact: false
     )
 }
 
-// MARK: - Status Bar Controller (Two Independent Items: System & Single AI Capsule)
-class StatusBarController: NSObject {
+// MARK: - Status Bar Controller (Shared item with two independent click targets)
+enum DesktopLayout {
+    static let size = CGSize(width: 1056, height: 746)
+    static let levels = [85, 90, 95, 100, 105]
+    static let key = "PulseDesktopZoom"
+
+    static func automatic(inches: CGFloat, logicalWidth: CGFloat) -> Int {
+        // Separate the 13.6-inch Air and 14.2-inch Pro even at the same scaled resolution.
+        if inches.isFinite && (8...100).contains(inches) {
+            switch inches {
+            case ..<13.9: return 85
+            case ..<14.9: return 90
+            case ..<15.9: return 95
+            case ..<31.5: return 100
+            default: return 105
+            }
+        }
+        switch logicalWidth {
+        case ..<1450: return 85
+        case ..<1600: return 90
+        case ..<1700: return 95
+        case ..<3000: return 100
+        default: return 105
+        }
+    }
+
+    static func automatic(for screen: NSScreen) -> Int {
+        let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+        let mm = id.map { CGDisplayScreenSize($0.uint32Value) } ?? .zero
+        let inches = mm.width > 0 && mm.height > 0 ? hypot(mm.width, mm.height) / 25.4 : 0
+        return automatic(inches: inches, logicalWidth: max(screen.frame.width, screen.frame.height))
+    }
+}
+
+class StatusBarController: NSObject, NSWindowDelegate {
     
-    // Status Bar Items (Independently Managed - 互不影响)
-    private var systemStatusItem: NSStatusItem?
+    private lazy var menuItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private var systemStatusItem: NSStatusItem? { systemItemView == nil ? nil : menuItem }
     private var systemItemView: SystemStatusBarView?
     
-    private var aiStatusItem: NSStatusItem?
+    private var aiStatusItem: NSStatusItem? { aiItemView == nil ? nil : menuItem }
     private var aiItemView: AIStatusBarView?
     
-    // Independent Floating Panels
+    // Independent Floating Panels & Detail Window
     private var systemPanel: PulsePanel!
     private var aiPanel: PulsePanel!
+    private var detailWindow: NSWindow?
     private var aiHosting: NSHostingView<AIPopupView>?
     private var targetAIPanelHeight: CGFloat = 0.0
     private var aiPanelTopEdge: CGFloat = 0.0
@@ -116,6 +149,8 @@ class StatusBarController: NSObject {
         setupPanels()
         startTimer()
         setupKeyboardShortcuts()
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshDesktopZoom),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
         setupCallbacks()
         syncStatusItemFlags()
         checkInitialArguments()
@@ -126,6 +161,7 @@ class StatusBarController: NSObject {
     }
     
     func stop() {
+        NotificationCenter.default.removeObserver(self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
         if let monitor = eventMonitor {
             NSEvent.removeMonitor(monitor)
             eventMonitor = nil
@@ -173,12 +209,8 @@ class StatusBarController: NSObject {
     
     private func setupSystemStatusItem() {
         guard systemStatusItem == nil else { return }
-        // 1. System Status Item (Net Speed + SSD + CPU + MEM)
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        systemStatusItem = item
-        if let button = item.button {
-            let sysWidth: CGFloat = 152.0
-            let view = SystemStatusBarView(frame: NSRect(x: 0, y: 0, width: sysWidth, height: 22))
+        if let button = menuItem.button {
+            let view = SystemStatusBarView(frame: NSRect(x: 0, y: 0, width: 152.0, height: 22))
             systemItemView = view
             view.onSectionClicked = { [weak self] tab in
                 self?.handleSystemClick(tab: tab)
@@ -188,19 +220,14 @@ class StatusBarController: NSObject {
                 self.showContextMenu(for: v)
             }
             button.addSubview(view)
-            button.frame = NSRect(x: 0, y: 0, width: sysWidth, height: 22)
-            item.length = sysWidth
-            view.update(snapshot: monitor.snapshot)
+            updateSystemSize()
         }
         syncStatusItemFlags()
     }
     
     private func setupAIStatusItem() {
         guard aiStatusItem == nil else { return }
-        // 2. AI Status Item (Displays ONLY ONE active AI Capsule Pill)
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        aiStatusItem = item
-        if let button = item.button {
+        if let button = menuItem.button {
             let view = AIStatusBarView(frame: NSRect(x: 0, y: 0, width: 170, height: 22))
             aiItemView = view
             view.onClick = { [weak self] in
@@ -216,19 +243,32 @@ class StatusBarController: NSObject {
         syncStatusItemFlags()
     }
     
+    private func updateSystemSize() {
+        guard let view = systemItemView else { return }
+        view.update(snapshot: monitor.snapshot, visibleModules: monitor.visibleMenuModules)
+        layoutMenuItem()
+    }
+    
     private func updateAISize() {
-        guard let item = aiStatusItem, let view = aiItemView else { return }
+        guard let view = aiItemView else { return }
         view.update(
             activeSource: quotaMgr.activeStatusAI,
             text: quotaMgr.activeCapsuleText,
             isExhausted: (quotaMgr.activeStatusAI == .codex ? quotaMgr.isCodexExhausted : false)
         )
-        let aiWidth = view.currentCapsuleWidth
-        item.length = aiWidth
-        view.frame = NSRect(x: 0, y: 0, width: aiWidth, height: 22)
-        item.button?.frame = NSRect(x: 0, y: 0, width: aiWidth, height: 22)
+        layoutMenuItem()
     }
     
+    private func layoutMenuItem() {
+        let hardware = systemItemView?.totalWidth ?? 0
+        let quota = aiItemView?.currentCapsuleWidth ?? 0
+        let gap: CGFloat = hardware > 0 && quota > 0 ? 4 : 0
+        let width = hardware + gap + quota
+        if menuItem.length != width { menuItem.length = width }
+        systemItemView?.frame = NSRect(x: 0, y: 0, width: hardware, height: 22)
+        aiItemView?.frame = NSRect(x: hardware + gap, y: 0, width: quota, height: 22)
+    }
+
     private func setupCallbacks() {
         quotaMgr.onActiveAIChanged = { [weak self] in
             DispatchQueue.main.async {
@@ -251,6 +291,100 @@ class StatusBarController: NSObject {
         quotaMgr.onAITabChanged = { [weak self] in
             self?.updateAIPanelHeight(animated: true)
         }
+        
+        monitor.onMenuModulesChanged = { [weak self] in
+            DispatchQueue.main.async {
+                self?.updateSystemSize()
+            }
+        }
+        
+        monitor.onOpenDetailWindow = { [weak self] mod in
+            DispatchQueue.main.async {
+                self?.openDetailWindow(module: mod)
+            }
+        }
+    }
+    
+    func openDetailWindow(module: DetailModule) {
+        closeSystemPanel()
+        closeAIPanel()
+        monitor.selectedDetailModule = module
+        
+        if let existing = detailWindow {
+            monitor.isDetailWindowVisible = true
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: DesktopLayout.size.width, height: DesktopLayout.size.height),
+            styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = "Pulse"
+        win.titleVisibility = .hidden
+        win.titlebarAppearsTransparent = true
+        win.isOpaque = false
+        win.backgroundColor = .clear
+        win.isMovableByWindowBackground = true
+        win.appearance = NSAppearance(named: .darkAqua)
+        win.isReleasedWhenClosed = false
+        win.delegate = self
+        win.collectionBehavior.insert(.fullScreenNone)
+        win.standardWindowButton(.zoomButton)?.isEnabled = false
+        
+        let rootView = PulseDetailWindowView(monitor: monitor, quotaMgr: quotaMgr, updateMgr: UpdateManager.shared)
+        let host = NSHostingView(rootView: GeometryReader { area in
+            // The title bar keeps its native height at every scale.
+            let width = DesktopLayout.size.width
+            let scale = max(1, area.size.width) / width
+            rootView.frame(width: width, height: area.size.height / scale)
+                .scaleEffect(scale, anchor: .topLeading)
+        })
+        host.sizingOptions = []
+        win.contentView = host
+        monitor.setDesktopZoom = { [weak self] in self?.applyZoom($0, remember: true) }
+        self.detailWindow = win
+        applyZoom(UserDefaults.standard.integer(forKey: DesktopLayout.key))
+        win.center()
+        monitor.isDetailWindowVisible = true
+        win.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    
+    private func applyZoom(_ requested: Int, remember: Bool = false) {
+        guard let win = detailWindow, let screen = win.screen ?? NSScreen.main else { return }
+        let visible = screen.visibleFrame
+        let base = DesktopLayout.size
+        let choice = DesktopLayout.levels.contains(requested) ? requested : 0
+        let preferred = choice == 0 ? DesktopLayout.automatic(for: screen) : choice
+        let limit = Int(floor(100 * min(visible.width / base.width, visible.height / base.height)))
+        let zoom = DesktopLayout.levels.last(where: { $0 <= min(preferred, limit) }) ?? max(1, limit)
+        if remember { UserDefaults.standard.set(choice, forKey: DesktopLayout.key) }
+        if monitor.desktopZoomChoice != choice { monitor.desktopZoomChoice = choice }
+        if monitor.desktopZoom != zoom { monitor.desktopZoom = zoom }
+        let factor = CGFloat(zoom) / 100
+        let w = ceil(base.width * factor), h = ceil(base.height * factor)
+        let x = max(visible.minX, min(visible.maxX - w, round(win.frame.midX - w/2)))
+        let y = max(visible.minY, min(visible.maxY - h, round(win.frame.midY - h/2)))
+        win.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true)
+    }
+
+    @objc private func refreshDesktopZoom() {
+        applyZoom(UserDefaults.standard.integer(forKey: DesktopLayout.key))
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        guard let win = notification.object as? NSWindow, win == detailWindow else { return }
+        applyZoom(UserDefaults.standard.integer(forKey: DesktopLayout.key))
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win == detailWindow {
+            monitor.isDetailWindowVisible = false
+        }
     }
     
     private func setupPanels() {
@@ -260,14 +394,16 @@ class StatusBarController: NSObject {
         let sysRect = NSRect(x: 0, y: 0, width: initialProfile.panelWidth, height: initialProfile.systemPanelHeight)
         systemPanel = PulsePanel(contentRect: sysRect)
         let sysRoot = SystemPopupView(
+            onHeight: { [weak self] in self?.fitPanel($0) },
             monitor: monitor,
+            quotaMgr: quotaMgr,
             onOpenAI: { [weak self] in self?.openAIPanelFromSystem() },
             onClose: { [weak self] in self?.closeSystemPanel() },
             onExit: { [weak self] in self?.exitSystem() }
         )
         let sysContainer = FlippedContainerView(frame: sysRect)
         sysContainer.wantsLayer = true
-        sysContainer.layer?.cornerRadius = 16
+        sysContainer.layer?.cornerRadius = 20
         sysContainer.layer?.masksToBounds = true
         sysContainer.autoresizingMask = [.width, .height]
         
@@ -309,11 +445,9 @@ class StatusBarController: NSObject {
     func exitAI() {
         guard systemStatusItem != nil else { return } // 至少保留一个状态栏项目，防止完全无入口退出
         closeAIPanel()
-        if let item = aiStatusItem {
-            NSStatusBar.system.removeStatusItem(item)
-            aiStatusItem = nil
-            aiItemView = nil
-        }
+        aiItemView?.removeFromSuperview()
+        aiItemView = nil
+        layoutMenuItem()
         UserDefaults.standard.set(false, forKey: userDefaultsKeyShowAI)
         syncStatusItemFlags()
     }
@@ -321,11 +455,9 @@ class StatusBarController: NSObject {
     func exitSystem() {
         guard aiStatusItem != nil else { return } // 至少保留一个状态栏项目，防止完全无入口退出
         closeSystemPanel()
-        if let item = systemStatusItem {
-            NSStatusBar.system.removeStatusItem(item)
-            systemStatusItem = nil
-            systemItemView = nil
-        }
+        systemItemView?.removeFromSuperview()
+        systemItemView = nil
+        layoutMenuItem()
         UserDefaults.standard.set(false, forKey: userDefaultsKeyShowSystem)
         syncStatusItemFlags()
     }
@@ -445,18 +577,20 @@ class StatusBarController: NSObject {
         CATransaction.commit()
     }
 
-    // Toggle Independent AI Panel
+    // Toggle Unified Panel anchored under AI Status Bar Item (Dashboard V2)
     func handleAIClick() {
         if aiStatusItem == nil {
             restoreAI()
         }
         guard let item = aiStatusItem else { return }
         
-        if aiPanel.isVisible {
-            closeAIPanel()
+        if systemPanel.isVisible && monitor.systemTab == .ai {
+            closeSystemPanel()
         } else {
-            closeSystemPanel() // Close System panel if open
-            quotaMgr.isAIPanelVisible = true
+            closeAIPanel()
+            monitor.showSettingsInPopover = false
+            monitor.systemTab = .ai
+            monitor.isPanelVisible = true
             quotaMgr.refreshLocalQuota()
             quotaMgr.fetchAntigravityLiveDaemonQuota(force: true)
             quotaMgr.fetchCodexLiveQuota(force: true)
@@ -464,26 +598,39 @@ class StatusBarController: NSObject {
             if let button = item.button {
                 let screen = button.window?.screen ?? NSScreen.main ?? NSScreen.screens.first
                 let profile = ScreenAdaptiveProfile.current(for: screen)
-                positionPanel(aiPanel, near: button, panelWidth: profile.panelWidth, panelHeight: currentAIPanelHeight(profile: profile))
+                positionPanel(systemPanel, near: button, panelWidth: profile.panelWidth, panelHeight: profile.systemPanelHeight)
             }
-            aiPanel.makeKeyAndOrderFront(nil)
+            systemPanel.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             updateEventMonitorState()
         }
     }
     
+    private var measuredHeight: CGFloat?
+    private func fitPanel(_ measured: CGFloat?) {
+        measuredHeight = measured
+        guard let panel = systemPanel, panel.isVisible, let screen = panel.screen ?? NSScreen.main else { return }
+        let frame = panel.frame
+        let desired = measured ?? ScreenAdaptiveProfile.current(for:screen).systemPanelHeight
+        let height = min(desired, max(200, frame.maxY - screen.visibleFrame.minY - 10))
+        guard abs(frame.height - height) > 0.5 else { return }
+        panel.setFrame(NSRect(x:frame.minX,y:frame.maxY-height,width:frame.width,height:height),display:true)
+    }
+
     private func positionPanel(_ p: PulsePanel, near button: NSStatusBarButton, panelWidth: CGFloat, panelHeight: CGFloat) {
         guard let buttonWindow = button.window else { return }
         let buttonFrame = buttonWindow.frame
         let screen = buttonWindow.screen ?? NSScreen.main ?? NSScreen.screens[0]
         
-        var x = buttonFrame.midX - (panelWidth / 2.0)
+        let section: NSView? = monitor.systemTab == .ai ? aiItemView : systemItemView
+        let centerX = section.map { buttonWindow.convertToScreen($0.convert($0.bounds, to: nil)).midX }
+        var x = (centerX ?? buttonFrame.midX) - (panelWidth / 2.0)
         let screenVisible = screen.visibleFrame
         x = max(screenVisible.minX + 8, min(x, screenVisible.maxX - panelWidth - 8))
         
         // Guarantee that the top of the panel is always safely 6pt below the menu bar
         let maxAvailableHeight = max(200.0, buttonFrame.minY - screenVisible.minY - 16.0)
-        let actualHeight = min(panelHeight, maxAvailableHeight)
+        let actualHeight = min(p == systemPanel ? (measuredHeight ?? panelHeight) : panelHeight, maxAvailableHeight)
         let topY = buttonFrame.minY - 6.0
         let y = topY - actualHeight
         
@@ -542,7 +689,21 @@ class StatusBarController: NSObject {
         
         menu.addItem(NSMenuItem.separator())
         
-        // 3. Launch At Login (开机自启)
+        // 3. Detail Window & Settings
+        menu.addItem(createMenuItem(
+            title: "打开详细监控窗口...",
+            icon: "macwindow",
+            action: #selector(openDetailWindowFromMenu)
+        ))
+        menu.addItem(createMenuItem(
+            title: "导航栏模块设置...",
+            icon: "gearshape",
+            action: #selector(openSettingsFromMenu)
+        ))
+        
+        menu.addItem(NSMenuItem.separator())
+        
+        // 4. Launch At Login (开机自启)
         let loginItem = createMenuItem(
             title: "开机自动启动",
             icon: "arrow.clockwise",
@@ -614,6 +775,14 @@ class StatusBarController: NSObject {
             }
         }
         return item
+    }
+    
+    @objc func openDetailWindowFromMenu() {
+        openDetailWindow(module: .dashboard)
+    }
+    
+    @objc func openSettingsFromMenu() {
+        openDetailWindow(module: .settings)
     }
     
     @objc func toggleLaunchAtLogin() {
@@ -692,6 +861,17 @@ class StatusBarController: NSObject {
     
     private func setupKeyboardShortcuts() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if let self, self.detailWindow?.isKeyWindow == true,
+               event.modifierFlags.intersection([.command, .control, .option]) == .command {
+                let current = self.monitor.desktopZoom
+                switch event.charactersIgnoringModifiers {
+                case "+", "=": self.applyZoom(DesktopLayout.levels.first { $0 > current } ?? 105, remember: true)
+                case "-": self.applyZoom(DesktopLayout.levels.last { $0 < current } ?? 85, remember: true)
+                case "0": self.applyZoom(0, remember: true)
+                default: return event
+                }
+                return nil
+            }
             if event.keyCode == 53 { // ESC key
                 if self?.systemPanel?.isVisible == true {
                     self?.closeSystemPanel()

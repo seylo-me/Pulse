@@ -1,22 +1,25 @@
 import Foundation
 import SwiftUI
 
-// MARK: - Dedicated System Panel Tabs (Traffic & Hardware only)
+// MARK: - Unified V2 Popover Tabs (系统总览 | 网络详情 | AI 额度)
 enum SystemTab: Int, CaseIterable {
-    case traffic = 0
-    case hardware = 1
+    case hardware = 0
+    case traffic = 1
+    case ai = 2
     
     var title: String {
         switch self {
-        case .traffic: return "流量监控"
-        case .hardware: return "硬件总览"
+        case .hardware: return "系统总览"
+        case .traffic: return "网络详情"
+        case .ai: return "AI 额度"
         }
     }
     
     var icon: String {
         switch self {
-        case .traffic: return "waveform.path.ecg"
         case .hardware: return "cpu"
+        case .traffic: return "waveform.path.ecg"
+        case .ai: return "sparkles"
         }
     }
 }
@@ -151,13 +154,12 @@ struct SystemSnapshot {
     var gpuUsage: Double       // e.g. 6%
     var gpuVRAMUsage: Double   // e.g. 94%
     var gpuTemp: String        // e.g. "66°C"
-    var gpuFPS: Int            // e.g. 60
+    var displayHz: Int            // e.g. 60
     
     // Memory (40 GB DDR4)
     var memUsage: Double       // e.g. 77%
     var memUsedGB: Double      // e.g. 30.6 GB
     var memTotalGB: Double     // 40.0 GB
-    var memPressure: Double    // e.g. 23%
     var memAppGB: Double       // 21.5 GB
     var memWiredGB: Double     // 4.0 GB
     var memCompressedGB: Double // 5.1 GB
@@ -189,39 +191,38 @@ struct SystemSnapshot {
     }
     
     static let initial = SystemSnapshot(
-        cpuUsage: 2.1,
-        cpuBrand: "10-Core Intel Core i9-10910 @ 3.60 GHz",
-        cpuFreq: "3.66 GHz",
-        cpuTemp: "67°C",
-        cpuUser: 1.5,
-        cpuSystem: 0.6,
-        cpuCores: 10,
-        cpuThreads: 20,
-        gpuBrand: "AMD Radeon Pro 5500 XT",
-        gpuArch: "5500 XT",
-        gpuUsage: 0.0,
-        gpuVRAMUsage: 0.0,
-        gpuTemp: "正常",
-        gpuFPS: 60,
-        memUsage: 64.0,
-        memUsedGB: 25.7,
-        memTotalGB: 40.0,
-        memPressure: 23.0,
-        memAppGB: 21.5,
-        memWiredGB: 4.0,
-        memCompressedGB: 5.1,
-        memFreeGB: 9.4,
-        diskUsage: 84.0,
-        diskUsedGB: 1563.0,
-        diskTotalGB: 1863.0,
-        uploadSpeed: 4.0,
-        downloadSpeed: 10.0,
-        uploadTotal: "265 MB",
-        downloadTotal: "303 MB",
+        cpuUsage: 0,
+        cpuBrand: "—",
+        cpuFreq: "—",
+        cpuTemp: "—",
+        cpuUser: 0,
+        cpuSystem: 0,
+        cpuCores: 0,
+        cpuThreads: 0,
+        gpuBrand: "—",
+        gpuArch: "—",
+        gpuUsage: 0,
+        gpuVRAMUsage: -1,
+        gpuTemp: "—",
+        displayHz: 0,
+        memUsage: 0,
+        memUsedGB: 0,
+        memTotalGB: 0,
+        memAppGB: 0,
+        memWiredGB: 0,
+        memCompressedGB: 0,
+        memFreeGB: 0,
+        diskUsage: 0,
+        diskUsedGB: 0,
+        diskTotalGB: 0,
+        uploadSpeed: 0,
+        downloadSpeed: 0,
+        uploadTotal: "—",
+        downloadTotal: "—",
         isDesktop: true,
-        powerSource: "交流电源 (AC Power · 稳定直供)",
-        uptime: "14小时 22分钟",
-        loadAvg: "1.85 2.05 2.10"
+        powerSource: "—",
+        uptime: "—",
+        loadAvg: "—"
     )
 }
 
@@ -234,12 +235,14 @@ struct SpectrumBar: Identifiable {
 
 // MARK: - Process Traffic Item
 struct ProcessItem: Identifiable {
-    var id: String { name }
+    var id: String { processKey ?? name }
+    var processKey: String? = nil
     let name: String
     let iconSystemName: String
     let uploadSpeed: String
     let downloadSpeed: String
     let isHighlighted: Bool
+    var pids: Set<pid_t> = []
 }
 
 // MARK: - Time-Window Rolling Quota Model (7d & 5h, Matching Reference 1)
@@ -263,7 +266,14 @@ struct AIProfileQuota {
     var accountType: String        // "Personal Google account" or "OpenAI Developer Account"
     var isActive: Bool             // true
     var lastRefreshed: String      // "1m ago"
-    var categories: [ModelCategoryQuota]
+    var categories: [ModelCategoryQuota] {
+        didSet {
+            categories = categories.compactMap { category in
+                let windows = category.windows.filter { (0...100).contains($0.percent) }
+                return windows.isEmpty ? nil : ModelCategoryQuota(categoryName:category.categoryName,windows:windows)
+            }
+        }
+    }
 }
 
 // MARK: - Network Information
@@ -279,16 +289,114 @@ struct NetworkInfo {
     var directCountryFlag: String = ""
     var directLocation: String = ""
     var proxyLocation: String = ""
-    var wifiRSSI: Int = -50
-    var wifiBand: String = "5 GHz"
-    var wifiRate: String = "866 Mbps"
-    var wifiChannel: Int = 157
+    var wifiRSSI: Int = 0
+    var wifiBand: String = "—"
+    var wifiRate: String = "—"
+    var wifiChannel: Int = 0
+    var channelLabel: String { wifiChannel > 0 ? String(wifiChannel) : "—" }
     
     var signalBars: Int {
+        if wifiRSSI >= 0 { return 0 }
         if wifiRSSI >= -55 { return 4 }
         if wifiRSSI >= -67 { return 3 }
         if wifiRSSI >= -78 { return 2 }
         if wifiRSSI >= -90 { return 1 }
         return 0
+    }
+}
+
+// MARK: - Menu Bar Customizable Modules
+enum MenuBarModule: String, CaseIterable, Identifiable {
+    case net = "net"
+    case cpu = "cpu"
+    case gpu = "gpu"
+    case mem = "mem"
+    case ssd = "ssd"
+    
+    var id: String { rawValue }
+    
+    var title: String {
+        switch self {
+        case .net: return "实时网速"
+        case .cpu: return "处理器 CPU"
+        case .gpu: return "图形显卡 GPU"
+        case .mem: return "系统内存 MEM"
+        case .ssd: return "内置存储 SSD"
+        }
+    }
+    
+    var shortLabel: String {
+        switch self {
+        case .net: return "NET"
+        case .cpu: return "CPU"
+        case .gpu: return "GPU"
+        case .mem: return "MEM"
+        case .ssd: return "SSD"
+        }
+    }
+    
+    var icon: String {
+        switch self {
+        case .net: return "arrow.up.arrow.down"
+        case .cpu: return "cpu"
+        case .gpu: return "display"
+        case .mem: return "memorychip"
+        case .ssd: return "internaldrive"
+        }
+    }
+    
+    var width: CGFloat {
+        switch self {
+        case .net: return 46.0
+        case .cpu: return 34.0
+        case .gpu: return 34.0
+        case .mem: return 36.0
+        case .ssd: return 36.0
+        }
+    }
+    
+    var defaultEnabled: Bool {
+        switch self {
+        case .net, .cpu, .mem, .ssd: return true
+        case .gpu: return false
+        }
+    }
+    
+    var defaultsKey: String {
+        return "sysbar_menu_show_\(rawValue)"
+    }
+}
+
+// MARK: - Pulse Desktop Window Pages (Matching Figma 202:16229)
+enum DetailModule: String, CaseIterable, Identifiable {
+    case dashboard = "dashboard"
+    case hardware = "hardware"
+    case network = "network"
+    case aiQuota = "aiQuota"
+    case services = "services"
+    case settings = "settings"
+    
+    var id: String { rawValue }
+    
+    var title: String {
+        switch self {
+        case .dashboard: return "仪表盘"
+        case .hardware: return "硬件状态"
+        case .network: return "网络详情"
+        case .aiQuota: return "AI 额度"
+        case .services: return "服务管理"
+        case .settings: return "偏好设置"
+        }
+    }
+    
+    var icon: String {
+        switch self {
+        case .dashboard: return "square.grid.2x2"
+        case .hardware: return "cpu"
+        case .network: return "wifi"
+        case .aiQuota: return "sparkles"
+        case .services: return "square.grid.3x3"
+        case .settings: return "gearshape"
+        }
     }
 }

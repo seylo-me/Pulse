@@ -12,7 +12,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-13.0%2B-black?style=flat-square&logo=apple" alt="macOS 13.0+" />
   <img src="https://img.shields.io/badge/Swift-5.10-F05138?style=flat-square&logo=swift" alt="Swift 5.10" />
-  <img src="https://img.shields.io/badge/Architecture-Apple%20Silicon%20%7C%20Intel-007ACC?style=flat-square" alt="Universal Binary" />
+  <img src="https://img.shields.io/badge/Architecture-Apple%20Silicon%20%7C%20Intel-007ACC?style=flat-square" alt="Apple Silicon and Intel" />
   <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="License MIT" />
 </p>
 
@@ -55,9 +55,8 @@
 
 | 架构版本 | 适用机型 | 下载安装包 |
 | :--- | :--- | :--- |
-| **Apple Silicon 专属版** | Mac mini / MacBook / iMac (M1, M2, M3, M4 芯片) | `Pulse-v1.5.7-AppleSilicon.dmg` / `.zip` |
-| **Intel 专属版** | 搭载 Intel 处理器的老款 Mac 设备 | `Pulse-v1.5.7-Intel.dmg` / `.zip` |
-| **Universal 通用版** | 兼容所有 Apple Silicon 芯片 与 Intel 处理器 Mac | `Pulse-v1.5.7-Universal.dmg` / `.zip` |
+| **Apple Silicon 专属版** | Mac mini / MacBook / iMac (M 系列芯片) | `Pulse-v1.5.8-AppleSilicon.dmg` / `.zip` |
+| **Intel 专属版** | 搭载 Intel 处理器的老款 Mac 设备 | `Pulse-v1.5.8-Intel.dmg` / `.zip` |
 
 ---
 
@@ -65,7 +64,7 @@
 - **开箱即用自动更新**：应用启动时静默检查 GitHub Releases 最新版本，亦可在右键菜单中点击「检查更新...」；
 - **智能架构匹配**：自动识别本机芯片架构（Apple Silicon M系列下载 `AppleSilicon.zip`，Intel 下载 `Intel.zip`），兼身体积小、运行快；
 - **无缝就地替换与重启**：后台自动下载、解压提取、安全替换 `/Applications/Pulse.app`、清理隔离属性并自动重启；
-- **面板右下角版本标识**：浮窗右下角优雅展示当前版本号（如 `v1.5.7`），发现新版时呈现动态更新胶囊。
+- **面板右下角版本标识**：浮窗右下角优雅展示当前版本号（如 `v1.5.8`），发现新版时呈现动态更新胶囊。
 
 > **提示**：下载 DMG 后，将 `Pulse.app` 拖入 `Applications` 应用程序文件夹即可。
 >
@@ -101,12 +100,12 @@ chmod +x build_app.sh
 ./build_app.sh
 
 # 3. 运行已构建的 App
-open dist/Pulse.app
+if [ "$(uname -m)" = arm64 ]; then open dist/Pulse-AppleSilicon.app; else open dist/Pulse-Intel.app; fi
 ```
 
 `build_app.sh` 脚本将自动完成：
 1. 编译 Apple Silicon (`arm64`) 与 Intel (`x86_64`) 二进制切片；
-2. 自动通过 `lipo` 合成 Universal 通用应用包；
+2. 通过 `lipo` 分别验证两种架构；
 3. 打包生成独立的 `.dmg` 安装镜像与 `.zip` 压缩包。
 
 ---

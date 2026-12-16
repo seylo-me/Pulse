@@ -56,7 +56,7 @@ extension Font {
     }
     
     /// Monospaced technical telemetry font
-    static func sfMono(_ size: CGFloat, weight: Font.Weight = .bold) -> Font {
+    static func sfMono(_ size: CGFloat, weight: Font.Weight = .medium) -> Font {
         return Font.system(size: size, weight: weight, design: .monospaced)
     }
 }
@@ -117,14 +117,91 @@ struct VisualEffectBlur: NSViewRepresentable {
     }
 }
 
+// MARK: - Procedural Bead-Blasted Anodized Metal / Matte Obsidian Film Grain (Cached Once, Zero CPU Cost)
+enum MatteNoiseTexture {
+    static let tileNSImage: NSImage? = {
+        let size = 160
+        let count = size * size
+        var pixels = [UInt8](repeating: 0, count: count * 4)
+        var state: UInt32 = 0x9E3779B9
+        for i in 0..<count {
+            // Fast xorshift32 PRNG for fine monochrome micro-grain
+            state ^= state << 13
+            state ^= state >> 17
+            state ^= state << 5
+            let v = UInt8(state & 0xFF)
+            let base = i * 4
+            pixels[base] = v
+            pixels[base + 1] = v
+            pixels[base + 2] = v
+            pixels[base + 3] = 255
+        }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: size,
+            height: size,
+            bitsPerComponent: 8,
+            bytesPerRow: size * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ), let cgImage = ctx.makeImage() else {
+            return nil
+        }
+        return NSImage(cgImage: cgImage, size: NSSize(width: size, height: size))
+    }()
+}
+
+struct AnodizedNoiseOverlay: View {
+    var opacity: Double = 0.035
+    
+    var body: some View {
+        if let img = MatteNoiseTexture.tileNSImage {
+            Image(nsImage: img)
+                .resizable(resizingMode: .tile)
+                .opacity(opacity)
+                .blendMode(.overlay)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+// MARK: - Restrained Deep Smoked Frosted Glass Backdrops (Uniform Smoked Tint + Micro-Grain, No Harsh Gradient)
+struct PulsePopoverBackdrop: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    
+    var body: some View {
+        ZStack {
+            if reduceTransparency {
+                Color(hex: 0x0C0D11)
+            } else {
+                VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow, state: .active)
+                // Uniform smoked obsidian glass tint (restrained ambient translucency, no top/bottom split)
+                Color(hex: 0x0C0D12, alpha: 0.56)
+                // Subtle acid-etched glass micro-grain
+                AnodizedNoiseOverlay(opacity: 0.032)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+struct PulseDesktopCanvasBackdrop: View {
+    var body: some View { Color(hex: 0x101014).ignoresSafeArea().allowsHitTesting(false) }
+}
+
+struct PulseDesktopSidebarBackdrop: View {
+    var body: some View { Color(hex: 0x16161B).ignoresSafeArea().allowsHitTesting(false) }
+}
+
 // MARK: - Nothing OS / Teenage Engineering Minimalist Industrial Tokens
 struct ThemeColors {
-    // ── Airy Frosted Glass & Translucent Background Layering (Figma: rgba(45, 46, 48, 0.50) / #2D2E30 @ 50%)
-    static let glassTint = Color(hex: 0x2D2E30, alpha: 0.50)      // Figma panel background (50% opacity)
+    // ── Restrained Smoked Frosted Glass Card Layering (Zero Box Borders)
+    static let glassTint = Color(hex: 0x0C0D12, alpha: 0.56)
     static let matteBg = glassTint
-    static let matteCard = Color(hex: 0x161820, alpha: 0.52)     // Refined translucent smoke tile (neither milky nor pitch black)
-    static let matteCardSecondary = Color(hex: 0x1D202A, alpha: 0.42) // Interactive translucent tile
-    static let matteCardTertiary = Color(hex: 0x252936, alpha: 0.58)  // Active chip container
+    static let matteCard = Color(hex: 0x13151C, alpha: 0.66)
+    static let matteCardSecondary = Color(hex: 0x1A1C26, alpha: 0.68)
+    static let matteCardTertiary = Color(hex: 0x222532, alpha: 0.78)
     
     // ── Fine Crisp Borders (0.6px translucent light catch)
     static let hairlineBorder = Color.white.opacity(0.11)
@@ -177,7 +254,7 @@ struct ThemeColors {
     // ── High-Contrast Industrial Typography
     static let textPrimary = Color(hex: 0xF4F4F5)                   // Solid high-contrast white
     static let textSecondary = Color(hex: 0xA1A1AA)                 // Refined silver gray
-    static let textMuted = Color(hex: 0x71717A)                     // Quiet technical slate gray
+    static let textMuted = Color(hex: 0x9798A6)                     // Quiet technical slate gray
     
     // ── Compatibility aliases
     static let glassBg = matteBg
@@ -196,16 +273,32 @@ struct ThemeColors {
     static let cyan = accentCyan
 }
 
-// MARK: - Nothing / Industrial Card View Modifier (Clean Flat Matte, No Stroke)
+// MARK: - Smoked Frosted Glass Card Modifier (Top-Only Specular Catch, Zero Box Borders)
 struct IndustrialCardModifier: ViewModifier {
     var cornerRadius: CGFloat = 12
     var hasHighlight: Bool = false
     
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .background(
-                RoundedRectangle(cornerRadius: cornerRadius)
-                    .fill(ThemeColors.matteCard)
+                ZStack {
+                    shape.fill(Color(hex: 0x13151C, alpha: 0.66))
+                    // Top-only subtle light catch (fades to clear; zero side/bottom outline)
+                    shape.strokeBorder(
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.white.opacity(0.09), location: 0.0),
+                                .init(color: Color.white.opacity(0.02), location: 0.16),
+                                .init(color: Color.clear, location: 0.42)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.75
+                    )
+                }
+                .shadow(color: Color.black.opacity(0.24), radius: 7, x: 0, y: 3)
             )
     }
 }

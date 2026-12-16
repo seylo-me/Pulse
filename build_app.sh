@@ -1,10 +1,10 @@
 #!/bin/bash
-# build_app.sh - 构建 Pulse.app 完整 macOS 应用包 (支持 Universal 与 Apple Silicon M系列架构)
+# build_app.sh - 构建 Pulse.app 完整 macOS 应用包 (Apple Silicon 与 Intel 独立构建)
 
 set -e
 PROJ_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="Pulse"
-VERSION="1.5.7"
+VERSION="1.5.8"
 BUNDLE_ID="com.sulee.pulse"
 DIST_DIR="$PROJ_DIR/dist"
 
@@ -21,16 +21,13 @@ swift build -c release --arch x86_64
 
 ARM64_BIN="$PROJ_DIR/.build/arm64-apple-macosx/release/SysBar"
 X86_BIN="$PROJ_DIR/.build/x86_64-apple-macosx/release/SysBar"
-UNIVERSAL_BIN="$PROJ_DIR/.build/release/SysBar-Universal"
 
-mkdir -p "$PROJ_DIR/.build/release"
-echo "🔀 [4/5] 生成 Universal 通用二进制 (arm64 + x86_64)..."
-lipo -create -output "$UNIVERSAL_BIN" "$ARM64_BIN" "$X86_BIN"
 
-echo "架构验证:"
+echo "[4/5] 架构验证:"
+[[ "$(lipo -archs "$ARM64_BIN")" == arm64 ]]
+[[ "$(lipo -archs "$X86_BIN")" == x86_64 ]]
 echo "  Apple Silicon: $(lipo -info "$ARM64_BIN")"
 echo "  Intel x86_64:  $(lipo -info "$X86_BIN")"
-echo "  Universal:     $(lipo -info "$UNIVERSAL_BIN")"
 
 # 辅助打包函数
 assemble_bundle() {
@@ -65,7 +62,7 @@ assemble_bundle() {
     <key>CFBundleShortVersionString</key>
     <string>$VERSION</string>
     <key>CFBundleVersion</key>
-    <string>20</string>
+    <string>21</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
@@ -83,16 +80,13 @@ assemble_bundle() {
 </plist>
 PLIST
 
-    # 对 App Bundle 进行 Ad-hoc 签名（确保 Apple Silicon M系列原生执行信任，避免 Gatekeeper 误报已损坏）
+    # 对 App Bundle 进行 Ad-hoc 签名（未经 Apple 公证）
     codesign --force --deep --sign - "$TARGET_DIR"
 }
 
 echo "📦 [5/5] 打包应用包及发布镜像..."
 mkdir -p "$DIST_DIR"
 
-# 1. 默认应用包 (Universal 通用，支持所有 Mac)
-UNIVERSAL_APP="$DIST_DIR/$APP_NAME.app"
-assemble_bundle "$UNIVERSAL_APP" "$UNIVERSAL_BIN"
 
 # 2. 专用 Apple Silicon 应用包 (M1/M2/M3/M4 原生)
 ARM64_APP="$DIST_DIR/Pulse-AppleSilicon.app"
@@ -111,7 +105,7 @@ create_dmg() {
     
     rm -rf "$TMP_DMG_DIR" "$DIST_DIR/$DMG_NAME"
     mkdir -p "$TMP_DMG_DIR"
-    cp -R "$APP_PATH" "$TMP_DMG_DIR/"
+    cp -R "$APP_PATH" "$TMP_DMG_DIR/Pulse.app"
     ln -s /Applications "$TMP_DMG_DIR/Applications"
     
     hdiutil create -volname "$VOL_NAME" -srcfolder "$TMP_DMG_DIR" -ov -format UDZO "$DIST_DIR/$DMG_NAME" >/dev/null
@@ -121,22 +115,18 @@ create_dmg() {
 
 create_dmg "$ARM64_APP" "Pulse-v${VERSION}-AppleSilicon.dmg" "Pulse (Apple Silicon)"
 create_dmg "$INTEL_APP" "Pulse-v${VERSION}-Intel.dmg" "Pulse (Intel)"
-create_dmg "$UNIVERSAL_APP" "Pulse-v${VERSION}-Universal.dmg" "Pulse (Universal)"
 
 # 5. 创建 ZIP 压缩包 (方便 GitHub Releases 快速解压及自动在线更新使用)
 cd "$DIST_DIR"
-rm -f "Pulse-v${VERSION}-AppleSilicon.zip" "Pulse-v${VERSION}-Intel.zip" "Pulse-v${VERSION}-Universal.zip"
+rm -f "Pulse-v${VERSION}-AppleSilicon.zip" "Pulse-v${VERSION}-Intel.zip"
 zip -qry "Pulse-v${VERSION}-AppleSilicon.zip" "Pulse-AppleSilicon.app"
 zip -qry "Pulse-v${VERSION}-Intel.zip" "Pulse-Intel.app"
-zip -qry "Pulse-v${VERSION}-Universal.zip" "$APP_NAME.app"
 echo "  ✅ 生成 ZIP: $DIST_DIR/Pulse-v${VERSION}-AppleSilicon.zip"
 echo "  ✅ 生成 ZIP: $DIST_DIR/Pulse-v${VERSION}-Intel.zip"
-echo "  ✅ 生成 ZIP: $DIST_DIR/Pulse-v${VERSION}-Universal.zip"
 
 echo ""
 echo "🎉 全部构建完成！"
 echo "--------------------------------------------------------"
 echo "📱 Apple Silicon 安装包: $DIST_DIR/Pulse-v${VERSION}-AppleSilicon.dmg"
 echo "💻 Intel 安装包:         $DIST_DIR/Pulse-v${VERSION}-Intel.dmg"
-echo "🌐 Universal 通用安装包: $DIST_DIR/Pulse-v${VERSION}-Universal.dmg"
 echo "--------------------------------------------------------"

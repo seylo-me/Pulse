@@ -14,21 +14,15 @@ class SystemMonitor: ObservableObject {
     @Published var spectrumBars: [SpectrumBar] = []
     @Published var networkInfo: NetworkInfo = NetworkInfo(
         ssid: "Wi-Fi (检测中...)",
-        localIPv4: "127.0.0.1",
+        localIPv4: "--",
         publicIPv4: "--",
         publicIPv6: "--",
         countryFlag: "🌐",
         gateway: "--"
     )
-    @Published var topProcesses: [ProcessItem] = [
-        ProcessItem(name: "Antigravity", iconSystemName: "sparkles", uploadSpeed: "42 K", downloadSpeed: "38 K", isHighlighted: true),
-        ProcessItem(name: "WindowServer", iconSystemName: "macwindow", uploadSpeed: "1 K", downloadSpeed: "2 K", isHighlighted: false),
-        ProcessItem(name: "QQLive", iconSystemName: "play.tv", uploadSpeed: "0 K", downloadSpeed: "15 K", isHighlighted: false),
-        ProcessItem(name: "Google Chrome", iconSystemName: "globe", uploadSpeed: "3 K", downloadSpeed: "24 K", isHighlighted: false),
-        ProcessItem(name: "Figma", iconSystemName: "paintbrush.pointed", uploadSpeed: "4 K", downloadSpeed: "12 K", isHighlighted: false),
-        ProcessItem(name: "coreaudiod", iconSystemName: "speaker.wave.2", uploadSpeed: "0 K", downloadSpeed: "0 K", isHighlighted: false)
-    ]
-    
+    @Published private(set) var networkProcesses: [ProcessItem] = []
+    @Published var topProcesses: [ProcessItem] = []
+
     // Status Bar Items Active Flags (Mutual Observation)
     @Published var isSystemStatusItemActive: Bool = true
     @Published var isAIStatusItemActive: Bool = true
@@ -41,6 +35,71 @@ class SystemMonitor: ObservableObject {
         }
     }
     var onPinChanged: ((Bool) -> Void)?
+    
+    // Customizable Menu Bar Modules & Detail Window
+    @Published var visibleMenuModules: Set<MenuBarModule> = {
+        var set = Set<MenuBarModule>()
+        for mod in MenuBarModule.allCases {
+            if let saved = UserDefaults.standard.object(forKey: mod.defaultsKey) as? Bool {
+                if saved { set.insert(mod) }
+            } else if mod.defaultEnabled {
+                set.insert(mod)
+            }
+        }
+        return set
+    }()
+    var onMenuModulesChanged: (() -> Void)?
+    @Published var desktopZoomChoice = 0 // 0 follows the current display
+    @Published var desktopZoom = 100
+    var setDesktopZoom: ((Int) -> Void)?
+    var onOpenDetailWindow: ((DetailModule) -> Void)?
+    
+    @Published var selectedDetailModule: DetailModule = .dashboard
+    @Published var showSettingsInPopover: Bool = false
+    @Published var cpuHistory: [Double] = Array(repeating: 0.0, count: 32)
+    @Published var gpuHistory: [Double] = Array(repeating: 0.0, count: 32)
+    @Published var memHistory: [Double] = Array(repeating: 0.0, count: 32)
+    @Published var rxHistory: [Double] = Array(repeating: 0.0, count: 40)
+    @Published var txHistory: [Double] = Array(repeating: 0.0, count: 40)
+    @Published var topCPUProcesses: [ResourceProcessItem] = []
+    @Published var topMemProcesses: [ResourceProcessItem] = []
+    private var isSamplingResourceProcs = false
+    
+    @Published private(set) var gaugeOpening = 0
+    var isDetailWindowVisible: Bool = false {
+        didSet {
+            if isDetailWindowVisible {
+                if !oldValue { gaugeOpening += 1 }
+                refreshFull()
+                sampleTopResourceProcesses()
+            }
+        }
+    }
+    
+    func isMenuModuleEnabled(_ module: MenuBarModule) -> Bool {
+        visibleMenuModules.contains(module)
+    }
+    
+    func toggleMenuModule(_ module: MenuBarModule) {
+        if visibleMenuModules.contains(module) {
+            visibleMenuModules.remove(module)
+            UserDefaults.standard.set(false, forKey: module.defaultsKey)
+        } else {
+            visibleMenuModules.insert(module)
+            UserDefaults.standard.set(true, forKey: module.defaultsKey)
+        }
+        onMenuModulesChanged?()
+    }
+    
+    func resetDefaultMenuModules() {
+        var next = Set<MenuBarModule>()
+        for mod in MenuBarModule.allCases {
+            UserDefaults.standard.set(mod.defaultEnabled, forKey: mod.defaultsKey)
+            if mod.defaultEnabled { next.insert(mod) }
+        }
+        visibleMenuModules = next
+        onMenuModulesChanged?()
+    }
     
     // Automatic Network Routing Observation (Detects VPN connects/switches instantly)
     private let pathMonitor = NWPathMonitor()
@@ -93,6 +152,16 @@ class SystemMonitor: ObservableObject {
     private var timer: Timer?
     
     init() {
+        var level: Int32 = 0, length = MemoryLayout<Int32>.size
+        if sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &length, nil, 0) == 0 {
+            pressureLevel = [1:"正常",2:"偏高",4:"紧张"][level] ?? "未知"
+        }
+        pressureSource.setEventHandler { [weak self] in
+            guard let self else { return }
+            let level = self.pressureSource.data
+            self.pressureLevel = level.contains(.critical) ? "紧张" : level.contains(.warning) ? "偏高" : "正常"
+        }
+        pressureSource.resume()
         var initialBars: [SpectrumBar] = []
         for i in 0..<barCount {
             initialBars.append(SpectrumBar(id: i, uploadHeight: 0.05, downloadHeight: 0.05))
@@ -115,8 +184,11 @@ class SystemMonitor: ObservableObject {
         // When panel is open: runs full telemetry with spectrum bars and periodic network refresh
         timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
             guard let self = self else { return }
-            if self.isPanelVisible {
+            if self.isPanelVisible || self.isDetailWindowVisible {
                 self.refreshFull()
+                if self.isDetailWindowVisible {
+                    self.sampleTopResourceProcesses()
+                }
                 // Auto refresh network details every 8s while panel is actively inspected
                 if Date().timeIntervalSince(self.lastNetworkFetchTime) > 8.0 {
                     self.fetchNetworkDetails()
@@ -129,6 +201,7 @@ class SystemMonitor: ObservableObject {
     }
     
     deinit {
+        pressureSource.cancel()
         timer?.invalidate()
         pathMonitor.cancel()
     }
@@ -136,7 +209,9 @@ class SystemMonitor: ObservableObject {
     // MARK: - Lightweight Refresh (Menu Bar only, near 0% CPU footprint)
     func refreshLightweight() {
         let (cpu, _, _) = getCPUUsageDetailed()
-        let (memUsed, memTotal) = getMemoryUsage()
+        let memDetail = getMemoryUsageDetailed()
+        let memUsed = memDetail.usedGB
+        let memTotal = memDetail.totalGB
         let (upSpeed, downSpeed) = getNetworkSpeed()
         
         // Update disk only once every 30 seconds during background state
@@ -150,6 +225,9 @@ class SystemMonitor: ObservableObject {
         
         var current = self.snapshot
         current.cpuUsage = cpu
+        if visibleMenuModules.contains(.gpu) {
+            current.gpuUsage = fetchGPUMetrics().usage
+        }
         current.memUsage = memPct
         current.diskUsage = diskPct
         current.uploadSpeed = upSpeed
@@ -166,7 +244,9 @@ class SystemMonitor: ObservableObject {
     
     func refreshFull() {
         let (cpu, uPct, sPct) = getCPUUsageDetailed()
-        let (memUsed, memTotal) = getMemoryUsage()
+        let memDetail = getMemoryUsageDetailed()
+        let memUsed = memDetail.usedGB
+        let memTotal = memDetail.totalGB
         
         // Cache disk stats for at least 10 seconds even when open
         if Date().timeIntervalSince(lastDiskCheckTime) > 10.0 {
@@ -195,14 +275,14 @@ class SystemMonitor: ObservableObject {
         let diskPct = diskTotal > 0 ? (diskUsed / diskTotal * 100.0) : 0.0
         
         let gpuMetrics = fetchGPUMetrics()
-        let screenFPS = fetchScreenFPS()
-        let thermalText = fetchThermalDescription(gpuTemp: gpuMetrics.tempStr)
+        let screenHz = NSScreen.main?.maximumFramesPerSecond ?? 0
+        if isDetailWindowVisible { diskRates = drives.read() }
         
         let newSnap = SystemSnapshot(
             cpuUsage: cpu,
             cpuBrand: cpuBrand,
             cpuFreq: cpuFreq,
-            cpuTemp: thermalText,
+            cpuTemp: "—",
             cpuUser: uPct,
             cpuSystem: sPct,
             cpuCores: cpuCores,
@@ -212,15 +292,14 @@ class SystemMonitor: ObservableObject {
             gpuUsage: gpuMetrics.usage,
             gpuVRAMUsage: gpuMetrics.vramUsagePct,
             gpuTemp: gpuMetrics.tempStr,
-            gpuFPS: screenFPS,
+            displayHz: screenHz,
             memUsage: memPct,
             memUsedGB: memUsed,
             memTotalGB: memTotal,
-            memPressure: 0.0,
-            memAppGB: 0.0,
-            memWiredGB: 0.0,
-            memCompressedGB: 0.0,
-            memFreeGB: max(0, memTotal - memUsed),
+            memAppGB: memDetail.appGB,
+            memWiredGB: memDetail.wiredGB,
+            memCompressedGB: memDetail.compressedGB,
+            memFreeGB: memDetail.freeGB,
             diskUsage: diskPct,
             diskUsedGB: diskUsed,
             diskTotalGB: diskTotal,
@@ -236,9 +315,62 @@ class SystemMonitor: ObservableObject {
         
         self.snapshot = newSnap
         updateSpectrum(up: newSnap.uploadSpeed, down: newSnap.downloadSpeed)
+        updateHardwareHistory(cpu: newSnap.cpuUsage, gpu: newSnap.gpuUsage, mem: newSnap.memUsage, rx: newSnap.downloadSpeed, tx: newSnap.uploadSpeed)
         sampleProcessTraffic()
     }
     
+    private func updateHardwareHistory(cpu: Double, gpu: Double, mem: Double, rx: Double, tx: Double) {
+        var cHist = cpuHistory
+        if cHist.count >= 32 { cHist.removeFirst() }
+        cHist.append(min(100.0, max(0.0, cpu)))
+        cpuHistory = cHist
+        
+        var gHist = gpuHistory
+        if gHist.count >= 32 { gHist.removeFirst() }
+        gHist.append(min(100.0, max(0.0, gpu)))
+        gpuHistory = gHist
+        
+        var mHist = memHistory
+        if mHist.count >= 32 { mHist.removeFirst() }
+        mHist.append(min(100.0, max(0.0, mem)))
+        memHistory = mHist
+        
+        var rHist = rxHistory
+        if rHist.count >= 40 { rHist.removeFirst() }
+        rHist.append(max(0.0, rx))
+        rxHistory = rHist
+        
+        var tHist = txHistory
+        if tHist.count >= 40 { tHist.removeFirst() }
+        tHist.append(max(0.0, tx))
+        txHistory = tHist
+    }
+    
+    private let sampler = ProcessSampler()
+    private var drives = DriveRates()
+    @Published private(set) var diskRates = "正在采样…"
+    private let pressureSource = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
+    @Published private(set) var pressureLevel = "未知"
+
+    private func sampleTopResourceProcesses() {
+        guard !isSamplingResourceProcs else { return }
+        isSamplingResourceProcs = true
+        var apps = [AppIdentity:String]()
+        for app in NSWorkspace.shared.runningApplications {
+            if let id = AppIdentity(app) { apps[id] = app.localizedName ?? id.bundle.deletingPathExtension().lastPathComponent }
+        }
+        let snapshot = apps
+        processMonitorQueue.async { [weak self] in
+            guard let self else { return }
+            let (cpu, mem) = self.sampler.sample(apps:snapshot)
+            DispatchQueue.main.async {
+                self.isSamplingResourceProcs = false
+                self.topCPUProcesses = cpu
+                self.topMemProcesses = mem
+            }
+        }
+    }
+
     private func updateSpectrum(up: Double, down: Double) {
         var updated = spectrumBars
         if updated.count >= barCount {
@@ -273,35 +405,47 @@ class SystemMonitor: ObservableObject {
             self.lastProcessSampleTime = now
             
             // If this is the initial sample, schedule a fast follow-up after 0.6s
-            if prev.isEmpty {
-                self.processMonitorQueue.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            if prev.isEmpty && !currentSamples.isEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                     self?.isSamplingProcesses = false
                     self?.sampleProcessTraffic()
                 }
                 return
             }
             
-            // Group delta speeds by Application Name
+            // Desktop lists each nettop entry, including idle connections and relays.
+            // Keep the menu bar summary grouped by application.
+            var desktop: [(item: ProcessItem, speed: Double)] = []
             var appSpeeds: [String: (tx: Double, rx: Double, icon: String, isHighlighted: Bool)] = [:]
-            
-            for (rawKey, (curRx, curTx)) in currentSamples {
-                if let (prevRx, prevTx) = prev[rawKey] {
-                    let dRx = curRx >= prevRx ? Double(curRx - prevRx) / elapsed : 0
-                    let dTx = curTx >= prevTx ? Double(curTx - prevTx) / elapsed : 0
-                    
-                    guard let (appName, icon, isHighlighted) = self.categorizeProcess(rawKey) else {
-                        continue
-                    }
-                    if var existing = appSpeeds[appName] {
-                        existing.tx += dTx
-                        existing.rx += dRx
-                        appSpeeds[appName] = existing
-                    } else {
-                        appSpeeds[appName] = (tx: dTx, rx: dRx, icon: icon, isHighlighted: isHighlighted)
-                    }
-                }
+            var pids = [String:Set<pid_t>]()
+            for (rawKey, (curRx, curTx)) in currentSamples where !rawKey.isEmpty {
+                let last = prev[rawKey]
+                let prevRx = last?.rx ?? curRx
+                let prevTx = last?.tx ?? curTx
+                let dRx = curRx >= prevRx ? Double(curRx - prevRx) / elapsed : 0
+                let dTx = curTx >= prevTx ? Double(curTx - prevTx) / elapsed : 0
+                let category = self.categorizeProcess(rawKey)
+                let suffix = rawKey.split(separator:".").last
+                let pid = suffix.flatMap { pid_t($0) }
+                let shortName = pid == nil ? rawKey : String(rawKey.dropLast((suffix?.count ?? 0) + 1))
+                let name = Self.networkProcessName(pid: pid, fallback: shortName)
+                let item = ProcessItem(processKey:rawKey, name:name.isEmpty ? rawKey : name,
+                    iconSystemName:category?.icon ?? "network",
+                    uploadSpeed:last == nil ? "—" : Self.networkRate(dTx),
+                    downloadSpeed:last == nil ? "—" : Self.networkRate(dRx),
+                    isHighlighted:false, pids:pid.map { [$0] } ?? [])
+                desktop.append((item,dTx+dRx))
+                guard let (appName, icon, highlighted) = category, last != nil else { continue }
+                if let pid { pids[appName,default:[]].insert(pid) }
+                var group = appSpeeds[appName] ?? (tx:0,rx:0,icon:icon,isHighlighted:highlighted)
+                group.tx += dTx
+                group.rx += dRx
+                appSpeeds[appName] = group
             }
-            
+            let allRows = desktop.sorted {
+                $0.speed == $1.speed ? $0.item.id < $1.item.id : $0.speed > $1.speed
+            }.map(\.item)
+
             struct ScoredProcess {
                 let item: ProcessItem
                 let totalSpeed: Double
@@ -315,7 +459,7 @@ class SystemMonitor: ObservableObject {
                     iconSystemName: data.icon,
                     uploadSpeed: self.formatProcessSpeed(data.tx),
                     downloadSpeed: self.formatProcessSpeed(data.rx),
-                    isHighlighted: data.isHighlighted
+                    isHighlighted: data.isHighlighted, pids:pids[name] ?? []
                 )
                 scoredList.append(ScoredProcess(item: item, totalSpeed: total))
             }
@@ -323,55 +467,10 @@ class SystemMonitor: ObservableObject {
             // Sort by total bandwidth utilization descending
             scoredList.sort { $0.totalSpeed > $1.totalSpeed }
             
-            var result: [ProcessItem] = []
-            var seen = Set<String>()
-            
-            // 1. Add processes that currently have real network throughput (> 0)
-            for sp in scoredList where sp.totalSpeed > 0 {
-                if !seen.contains(sp.item.name) {
-                    seen.insert(sp.item.name)
-                    result.append(sp.item)
-                    if result.count == 5 { break }
-                }
-            }
-            
-            // 2. If fewer than 5 active, add remaining detected system processes
-            if result.count < 5 {
-                for sp in scoredList {
-                    if !seen.contains(sp.item.name) {
-                        seen.insert(sp.item.name)
-                        result.append(sp.item)
-                        if result.count == 5 { break }
-                    }
-                }
-            }
-            
-            // 3. Fallback to common standby apps if still under 5
-            if result.count < 5 {
-                let defaults: [(name: String, icon: String, isHigh: Bool)] = [
-                    ("Antigravity", "sparkles", true),
-                    ("Figma", "paintbrush.pointed", false),
-                    ("Google Chrome", "globe", false),
-                    ("WindowServer", "macwindow", false),
-                    ("QQLive", "play.tv", false)
-                ]
-                for d in defaults {
-                    if !seen.contains(d.name) {
-                        seen.insert(d.name)
-                        result.append(ProcessItem(
-                            name: d.name,
-                            iconSystemName: d.icon,
-                            uploadSpeed: "0 K",
-                            downloadSpeed: "0 K",
-                            isHighlighted: d.isHigh
-                        ))
-                        if result.count == 5 { break }
-                    }
-                }
-            }
-            
+            let summary = scoredList.prefix(5).map(\.item)
             DispatchQueue.main.async {
-                self.topProcesses = result
+                self.networkProcesses = allRows
+                self.topProcesses = summary
                 self.isSamplingProcesses = false
             }
         }
@@ -474,6 +573,29 @@ class SystemMonitor: ObservableObject {
         }
     }
     
+    // nettop can supply only the first 15 bytes of the executable name.
+    // Expand the display label without changing the network sample key or PID.
+    static func networkProcessName(pid: pid_t?, fallback: String) -> String {
+        guard let pid, pid > 0 else { return fallback }
+        var buffer = [CChar](repeating: 0, count: 4096)
+        if proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 {
+            let executable = (String(cString: buffer) as NSString).lastPathComponent
+            if !executable.isEmpty { return executable }
+        }
+        if proc_name(pid, &buffer, UInt32(buffer.count)) > 0 {
+            let name = String(cString: buffer)
+            if name.utf8.count > fallback.utf8.count { return name }
+        }
+        return fallback
+    }
+
+    private static func networkRate(_ bytes: Double) -> String {
+        if bytes >= 1048576 { return String(format:"%.1f MB/s",bytes/1048576) }
+        if bytes >= 1024 { return String(format:"%.1f KB/s",bytes/1024) }
+        if bytes > 0 && bytes < 1 { return "<1 B/s" }
+        return String(format:"%.0f B/s",bytes)
+    }
+
     private func formatProcessSpeed(_ bytesPerSec: Double) -> String {
         let kb = bytesPerSec / 1024.0
         if kb >= 10240 {
@@ -537,15 +659,15 @@ class SystemMonitor: ObservableObject {
                 brandStr = "\(name) · 统一内存架构"
             } else {
                 let vram = round(maxMemGB)
-                let vramStr = vram > 0 ? "\(Int(vram)) GB 显存" : ""
+                let vramStr = vram > 0 ? "\(Int(vram)) GB 建议工作集" : ""
                 brandStr = "\(name)\(vramStr.isEmpty ? "" : " · \(vramStr)")"
             }
             return (brandStr, arch, isUnified, maxMemBytes)
         }
         #if arch(arm64)
-        return ("Apple Silicon GPU · 统一内存架构", "Unified", true, 0)
+        return ("GPU 信息不可用", "—", false, 0)
         #else
-        return ("集成/独立显卡", "PCIe", false, 8.0 * 1024 * 1024 * 1024)
+        return ("集成/独立显卡", "PCIe", false, 0)
         #endif
     }
     
@@ -553,7 +675,7 @@ class SystemMonitor: ObservableObject {
         var iterator: io_iterator_t = 0
         let match = IOServiceMatching("IOAccelerator")
         var bestUsage: Double = 0.0
-        var bestVRAMPct: Double = 0.0
+        var bestVRAMPct: Double = -1
         var bestTempStr: String = ""
         
         if IOServiceGetMatchingServices(kIOMainPortDefault, match, &iterator) == kIOReturnSuccess {
@@ -573,8 +695,8 @@ class SystemMonitor: ObservableObject {
                         bestTempStr = "\(temp.intValue)°C"
                     }
                     
-                    if let inUse = perf["inUseVidMemoryBytes"] as? NSNumber {
-                        let totalBytes = self.cachedGPUInfo.totalVRAMBytes > 0 ? self.cachedGPUInfo.totalVRAMBytes : (8.0 * 1024 * 1024 * 1024)
+                    if self.cachedGPUInfo.totalVRAMBytes > 0, let inUse = perf["inUseVidMemoryBytes"] as? NSNumber {
+                        let totalBytes = self.cachedGPUInfo.totalVRAMBytes
                         let calculatedPct = min(100.0, (inUse.doubleValue / totalBytes) * 100.0)
                         bestVRAMPct = max(bestVRAMPct, calculatedPct)
                     }
@@ -584,42 +706,9 @@ class SystemMonitor: ObservableObject {
             IOObjectRelease(iterator)
         }
         
-        if cachedGPUInfo.isUnified {
-            let (memUsed, memTotal) = getMemoryUsage()
-            if memTotal > 0 {
-                bestVRAMPct = (memUsed / memTotal) * 100.0
-            }
-        }
-        
-        return (bestUsage, bestVRAMPct, bestTempStr.isEmpty ? "正常" : bestTempStr)
+        return (bestUsage, cachedGPUInfo.isUnified ? -1 : bestVRAMPct, bestTempStr.isEmpty ? "—" : bestTempStr)
     }
-    
-    private func fetchScreenFPS() -> Int {
-        if let screen = NSScreen.main {
-            let maxFps = screen.maximumFramesPerSecond
-            if maxFps > 0 {
-                return maxFps
-            }
-        }
-        return 60
-    }
-    
-    private func fetchThermalDescription(gpuTemp: String) -> String {
-        let thermalState = ProcessInfo.processInfo.thermalState
-        switch thermalState {
-        case .nominal:
-            return gpuTemp.isEmpty ? "温度正常" : "\(gpuTemp) · 正常"
-        case .fair:
-            return gpuTemp.isEmpty ? "轻度发热" : "\(gpuTemp) · 良好"
-        case .serious:
-            return gpuTemp.isEmpty ? "负载较高" : "\(gpuTemp) · 高温"
-        case .critical:
-            return gpuTemp.isEmpty ? "过热降频" : "\(gpuTemp) · 过热"
-        @unknown default:
-            return gpuTemp.isEmpty ? "正常" : gpuTemp
-        }
-    }
-    
+
     private func fetchCPUCores() -> (cores: Int, threads: Int) {
         var ncpu: Int32 = 0
         var size = MemoryLayout<Int32>.size
@@ -630,12 +719,12 @@ class SystemMonitor: ObservableObject {
             }
             return (Int(ncpu), Int(ncpu))
         }
-        return (10, 20)
+        return (ProcessInfo.processInfo.processorCount, ProcessInfo.processInfo.activeProcessorCount)
     }
     
     private func fetchCPUFreq(cpuBrand: String) -> String {
         if cpuBrand.contains("Apple") {
-            return "自适应高能效调频"
+            return "动态调频"
         }
         var freq: Int64 = 0
         var size = MemoryLayout<Int64>.size
@@ -643,7 +732,7 @@ class SystemMonitor: ObservableObject {
             let ghz = Double(freq) / 1_000_000_000.0
             return String(format: "%.2f GHz", ghz)
         }
-        return "3.66 GHz"
+        return "—"
     }
     
     private func fetchPowerSourceDescription(isDesktop: Bool) -> String {
@@ -680,7 +769,7 @@ class SystemMonitor: ObservableObject {
             let minutes = (diff % 3600) / 60
             return "\(hours)小时 \(minutes)分钟"
         }
-        return "13小时 58分钟"
+        return "—"
     }
     
     private func getLoadAvg() -> String {
@@ -698,7 +787,9 @@ class SystemMonitor: ObservableObject {
         var numCPUs: mach_msg_type_number_t = 0
         var numCPUsU: natural_t = 0
         
-        let err = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &numCPUsU, &cpuInfo, &numCPUs)
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_,host) }
+        let err = host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &numCPUsU, &cpuInfo, &numCPUs)
         guard err == KERN_SUCCESS, let info = cpuInfo else { return (0.0, 0.0, 0.0) }
         
         var totalUser: UInt64 = 0
@@ -714,7 +805,7 @@ class SystemMonitor: ObservableObject {
             totalNice   += UInt64(info[Int(base) + Int(CPU_STATE_NICE)])
         }
         
-        vm_deallocate(mach_task_self_, vm_address_t(bitPattern: cpuInfo), vm_size_t(numCPUs))
+        vm_deallocate(mach_task_self_, vm_address_t(bitPattern: cpuInfo), vm_size_t(numCPUs) * vm_size_t(MemoryLayout<integer_t>.stride))
         
         let dUser   = totalUser   > prevCPUInfo.user   ? totalUser   - prevCPUInfo.user   : 0
         let dSys    = totalSystem > prevCPUInfo.system ? totalSystem - prevCPUInfo.system : 0
@@ -736,6 +827,7 @@ class SystemMonitor: ObservableObject {
         var stats = vm_statistics64()
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
         let hostPort = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_,hostPort) }
         _ = withUnsafeMutablePointer(to: &stats) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
                 host_statistics64(hostPort, HOST_VM_INFO64, $0, &count)
@@ -750,6 +842,36 @@ class SystemMonitor: ObservableObject {
         let usedGB = usedMem / 1_073_741_824.0
         let totalGB = totalMem / 1_073_741_824.0
         return (usedGB, totalGB)
+    }
+    
+    private func getMemoryUsageDetailed() -> (usedGB: Double, totalGB: Double, appGB: Double, wiredGB: Double, compressedGB: Double, freeGB: Double) {
+        var stats = vm_statistics64()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
+        let hostPort = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_,hostPort) }
+        _ = withUnsafeMutablePointer(to: &stats) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                host_statistics64(hostPort, HOST_VM_INFO64, $0, &count)
+            }
+        }
+        
+        let pageSize = Double(vm_kernel_page_size)
+        let totalMem = Double(ProcessInfo.processInfo.physicalMemory)
+        let freeBytes = (Double(stats.free_count) + Double(stats.inactive_count)) * pageSize
+        let wiredBytes = Double(stats.wire_count) * pageSize
+        let compBytes = Double(stats.compressor_page_count) * pageSize
+        
+        let usedBytes = max(0, totalMem - freeBytes)
+        
+        let gb = 1_073_741_824.0
+        let totalGB = totalMem / gb
+        let usedGB = usedBytes / gb
+        let wiredGB = wiredBytes / gb
+        let compGB = compBytes / gb
+        let appGB = max(0.0, usedGB - wiredGB - compGB)
+        let freeGB = max(0.0, totalGB - usedGB)
+        
+        return (usedGB, totalGB, appGB, wiredGB, compGB, freeGB)
     }
     
     // MARK: - Disk Usage
@@ -956,25 +1078,25 @@ class SystemMonitor: ObservableObject {
     
     private func fetchWiFiMetrics() -> (rssi: Int, band: String, rate: String, channel: Int) {
         guard let iface = CWWiFiClient.shared().interface() else {
-            return (-50, "5 GHz", "866 Mbps", 157)
+            return (0, "—", "—", 0)
         }
         
         let rssi = iface.rssiValue()
         let rateVal = Int(iface.transmitRate())
-        let rateStr = rateVal > 0 ? "\(rateVal) Mbps" : "866 Mbps"
+        let rateStr = rateVal > 0 ? "\(rateVal) Mbps" : "—"
         
-        var bandStr = "5 GHz"
+        var bandStr = "—"
         if let band = iface.wlanChannel()?.channelBand {
             switch band {
             case .band2GHz: bandStr = "2.4 GHz"
             case .band5GHz: bandStr = "5 GHz"
             case .band6GHz: bandStr = "6 GHz"
-            case .bandUnknown: bandStr = "5 GHz"
-            @unknown default: bandStr = "5 GHz"
+            case .bandUnknown: bandStr = "—"
+            @unknown default: bandStr = "—"
             }
         }
         
-        let channelNum = iface.wlanChannel()?.channelNumber ?? 157
+        let channelNum = iface.wlanChannel()?.channelNumber ?? 0
         return (rssi, bandStr, rateStr, channelNum)
     }
     
@@ -1031,7 +1153,7 @@ class SystemMonitor: ObservableObject {
     
     private func getLocalIPAddress() -> String {
         var addrs: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&addrs) == 0 else { return "127.0.0.1" }
+        guard getifaddrs(&addrs) == 0 else { return "—" }
         defer { freeifaddrs(addrs) }
         var ptr = addrs
         while let cur = ptr {
@@ -1048,7 +1170,7 @@ class SystemMonitor: ObservableObject {
             }
             ptr = cur.pointee.ifa_next
         }
-        return "127.0.0.1"
+        return "—"
     }
     
     private func formatBytes(_ bytes: UInt64) -> String {

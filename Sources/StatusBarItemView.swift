@@ -1,19 +1,25 @@
 import AppKit
 
-// MARK: - 1. System Status Bar View (Net Speed + SSD + CPU + MEM)
+// MARK: - 1. System Status Bar View (Customizable Net Speed + CPU + GPU + MEM + SSD)
 class SystemStatusBarView: NSView {
     
     private var snapshot: SystemSnapshot = .initial
+    private var visibleModules: Set<MenuBarModule> = [.net, .cpu, .mem, .ssd]
     var onSectionClicked: ((SystemTab) -> Void)?
     var onRightClicked: (() -> Void)?
     
-    let netWidth: CGFloat = 46.0
-    let ssdWidth: CGFloat = 36.0
-    let cpuWidth: CGFloat = 34.0
-    let memWidth: CGFloat = 36.0
+    private let orderedModules: [MenuBarModule] = [.net, .cpu, .gpu, .mem, .ssd]
+    
+    var activeOrderedModules: [MenuBarModule] {
+        return orderedModules.filter { visibleModules.contains($0) }
+    }
     
     var totalWidth: CGFloat {
-        return netWidth + ssdWidth + cpuWidth + memWidth
+        let active = activeOrderedModules
+        if active.isEmpty {
+            return 28.0 // Failsafe Pulse icon width when all text modules are hidden
+        }
+        return active.reduce(0.0) { $0 + $1.width }
     }
     
     override init(frame: NSRect) {
@@ -25,8 +31,11 @@ class SystemStatusBarView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
     
-    func update(snapshot: SystemSnapshot) {
+    func update(snapshot: SystemSnapshot, visibleModules: Set<MenuBarModule>? = nil) {
         self.snapshot = snapshot
+        if let mods = visibleModules {
+            self.visibleModules = mods
+        }
         self.needsDisplay = true
     }
     
@@ -38,47 +47,67 @@ class SystemStatusBarView: NSView {
         let secondaryColor: NSColor = isDarkMode ? NSColor(white: 0.72, alpha: 1.0) : NSColor(white: 0.35, alpha: 1.0)
         let iconColor: NSColor = isDarkMode ? .white : .black
         
+        let active = activeOrderedModules
+        if active.isEmpty {
+            // Draw minimal Pulse icon fallback so menu bar entry is never lost
+            if let img = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: "Pulse") {
+                let config = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+                let configured = img.withSymbolConfiguration(config) ?? img
+                configured.isTemplate = true
+                let rect = NSRect(x: (bounds.width - 14) / 2.0, y: (bounds.height - 14) / 2.0, width: 14, height: 14)
+                primaryColor.set()
+                configured.draw(in: rect)
+            }
+            return
+        }
+        
         // Exact SF Pro Medium from Figma design
         let fontSmall = NSFont.systemFont(ofSize: 8.5, weight: .medium)
         let fontRegular = NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .medium)
         
         let row1Y: CGFloat = 11.5
         let row2Y: CGFloat = 1.5
+        var cursorX: CGFloat = 0.0
         
-        // ── 1. 网速栏 (紧凑无死腔，SVG Chevron Arrow on the RIGHT of data)
-        let upStr = formatSpeed(snapshot.uploadSpeed)
-        let downStr = formatSpeed(snapshot.downloadSpeed)
-        
-        let rightX: CGFloat = 35.0
-        let arrowX: CGFloat = 37.0
-        
-        drawTextRightAligned(upStr, rightX: rightX, y: row1Y, font: fontRegular, color: primaryColor)
-        drawTextRightAligned(downStr, rightX: rightX, y: row2Y, font: fontRegular, color: primaryColor)
-        
-        // Exact optical capHeight center alignment: mid = rowY + 4.8pt
-        drawUpChevron(x: arrowX, midY: row1Y + 4.8, color: iconColor)
-        drawDownChevron(x: arrowX, midY: row2Y + 4.8, color: iconColor)
-        
-        // ── 2. CPU 栏 (x: 46 ... 80)
-        let cpuCenterX: CGFloat = 46.0 + (cpuWidth / 2.0)
-        drawTextCentered("CPU", centerX: cpuCenterX, y: row1Y, font: fontSmall, color: secondaryColor)
-        let cpuVal = String(format: "%.0f%%", snapshot.cpuUsage)
-        let cpuColor = snapshot.cpuUsage > 80 ? NSColor.systemRed : (snapshot.cpuUsage > 50 ? NSColor.systemOrange : primaryColor)
-        drawTextCentered(cpuVal, centerX: cpuCenterX, y: row2Y, font: fontRegular, color: cpuColor)
-        
-        // ── 3. MEM 栏 (x: 80 ... 116)
-        let memCenterX: CGFloat = 46.0 + cpuWidth + (memWidth / 2.0)
-        drawTextCentered("MEM", centerX: memCenterX, y: row1Y, font: fontSmall, color: secondaryColor)
-        let memVal = String(format: "%.0f%%", snapshot.memUsage)
-        let memColor = snapshot.memUsage > 85 ? NSColor.systemRed : primaryColor
-        drawTextCentered(memVal, centerX: memCenterX, y: row2Y, font: fontRegular, color: memColor)
-        
-        // ── 4. SSD 栏 (x: 116 ... 152)
-        let ssdCenterX: CGFloat = 46.0 + cpuWidth + memWidth + (ssdWidth / 2.0)
-        drawTextCentered("SSD", centerX: ssdCenterX, y: row1Y, font: fontSmall, color: secondaryColor)
-        let ssdVal = String(format: "%.0f%%", snapshot.diskUsage)
-        let ssdColor = snapshot.diskUsage > 85 ? NSColor.systemRed : primaryColor
-        drawTextCentered(ssdVal, centerX: ssdCenterX, y: row2Y, font: fontRegular, color: ssdColor)
+        for mod in active {
+            switch mod {
+            case .net:
+                let upStr = formatSpeed(snapshot.uploadSpeed)
+                let downStr = formatSpeed(snapshot.downloadSpeed)
+                let rightX: CGFloat = cursorX + 35.0
+                let arrowX: CGFloat = cursorX + 37.0
+                
+                drawTextRightAligned(upStr, rightX: rightX, y: row1Y, font: fontRegular, color: primaryColor)
+                drawTextRightAligned(downStr, rightX: rightX, y: row2Y, font: fontRegular, color: primaryColor)
+                drawUpChevron(x: arrowX, midY: row1Y + 4.8, color: iconColor)
+                drawDownChevron(x: arrowX, midY: row2Y + 4.8, color: iconColor)
+                
+            case .cpu:
+                let centerX: CGFloat = cursorX + (mod.width / 2.0)
+                drawTextCentered("CPU", centerX: centerX, y: row1Y, font: fontSmall, color: secondaryColor)
+                let val = String(format: "%.0f%%", snapshot.cpuUsage)
+                drawTextCentered(val, centerX: centerX, y: row2Y, font: fontRegular, color: primaryColor)
+                
+            case .gpu:
+                let centerX: CGFloat = cursorX + (mod.width / 2.0)
+                drawTextCentered("GPU", centerX: centerX, y: row1Y, font: fontSmall, color: secondaryColor)
+                let val = String(format: "%.0f%%", snapshot.gpuUsage)
+                drawTextCentered(val, centerX: centerX, y: row2Y, font: fontRegular, color: primaryColor)
+                
+            case .mem:
+                let centerX: CGFloat = cursorX + (mod.width / 2.0)
+                drawTextCentered("MEM", centerX: centerX, y: row1Y, font: fontSmall, color: secondaryColor)
+                let val = String(format: "%.0f%%", snapshot.memUsage)
+                drawTextCentered(val, centerX: centerX, y: row2Y, font: fontRegular, color: primaryColor)
+                
+            case .ssd:
+                let centerX: CGFloat = cursorX + (mod.width / 2.0)
+                drawTextCentered("SSD", centerX: centerX, y: row1Y, font: fontSmall, color: secondaryColor)
+                let val = String(format: "%.0f%%", snapshot.diskUsage)
+                drawTextCentered(val, centerX: centerX, y: row2Y, font: fontRegular, color: primaryColor)
+            }
+            cursorX += mod.width
+        }
     }
     
     override func mouseDown(with event: NSEvent) {
@@ -87,7 +116,9 @@ class SystemStatusBarView: NSView {
             return
         }
         let loc = convert(event.locationInWindow, from: nil)
-        if loc.x < netWidth {
+        if visibleModules.contains(.net) && loc.x < MenuBarModule.net.width {
+            onSectionClicked?(.traffic)
+        } else if activeOrderedModules == [.net] {
             onSectionClicked?(.traffic)
         } else {
             onSectionClicked?(.hardware)
@@ -167,7 +198,7 @@ class SystemStatusBarView: NSView {
 class AIStatusBarView: NSView {
     
     private var activeSource: ActiveAISource = .antigravity
-    private var currentText: String = "Antigravity · 5h: 95% · 7d: 99%"
+    private var currentText: String = "Antigravity · 5h: — · 7d: —"
     private var isExhausted: Bool = false
     
     var onClick: (() -> Void)?
@@ -257,29 +288,11 @@ class AIStatusBarView: NSView {
         
         // Draw icon by source
         let iconRect = NSRect(x: 5.0, y: 4.5, width: 13.0, height: 13.0)
-        switch activeSource {
-        case .antigravity:
-            if let icon = agyIcon {
-                icon.draw(in: iconRect)
-            } else {
-                drawText("✦", at: NSPoint(x: 5.0, y: 3.5), font: NSFont.systemFont(ofSize: 10, weight: .bold), color: NSColor(hex: 0x9054FF))
-            }
-        case .codex:
-            if let icon = cdxIcon {
-                icon.draw(in: iconRect)
-            } else {
-                drawText("⚡", at: NSPoint(x: 5.0, y: 3.5), font: NSFont.systemFont(ofSize: 10, weight: .bold), color: NSColor(hex: 0x1FE3D2))
-            }
-        case .claude:
-            drawText("✳", at: NSPoint(x: 5.0, y: 3.5), font: NSFont.systemFont(ofSize: 10.5, weight: .bold), color: NSColor(hex: 0xE46C10))
-        case .deepseek:
-            drawText("◎", at: NSPoint(x: 5.0, y: 3.5), font: NSFont.systemFont(ofSize: 10, weight: .bold), color: NSColor(hex: 0x1FE3D2))
-        }
-        
+        BrandArt.image(activeSource.title)?.draw(in:iconRect)
+
         // Draw text
-        let textColor = isExhausted ? NSColor(srgbRed: 1.0, green: 0.4, blue: 0.4, alpha: 1.0) : primaryColor
         let textPoint = NSPoint(x: 21.0, y: 4.0)
-        drawText(currentText, at: textPoint, font: fontCapsule, color: textColor)
+        drawText(currentText, at: textPoint, font: fontCapsule, color: primaryColor)
     }
     
     override func mouseDown(with event: NSEvent) {
