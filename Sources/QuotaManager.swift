@@ -1,10 +1,14 @@
 import Foundation
 import SwiftUI
+import Security
+import SQLite3
 
 class QuotaManager: ObservableObject {
     @Published var antigravityProfile: AIProfileQuota
     @Published var codexProfile: AIProfileQuota
     @Published var claudeProfile: AIProfileQuota
+    @Published var cursorProfile: AIProfileQuota
+    @Published var copilotProfile: AIProfileQuota
     @Published var deepseekProfile: AIProfileQuota
     
     private var rawAccountName: String = ""
@@ -32,6 +36,166 @@ class QuotaManager: ObservableObject {
     @Published var codex7dStr: String = "—"
     @Published var codex5hStr: String = "—"
     @Published var codexCapsuleText: String = "Codex · 5h: — · 7d: —"
+    
+    // Claude Code Quota (Live Anthropic OAuth Usage API)
+    @Published var isClaudeExhausted: Bool = false
+    @Published var claude7dStr: String = "—"
+    @Published var claude5hStr: String = "—"
+    @Published var claudeCapsuleText: String = "Claude · 5h: — · 7d: —"
+    private var lastClaudeFetchAt: Date = .distantPast
+    
+    // Grok Build (formerly Cursor) Quota (Live Monthly Request Usage from state.vscdb)
+    @Published var isCursorExhausted: Bool = false
+    @Published var cursor30dStr: String = "—"
+    @Published var cursorCapsuleText: String = "Grok Build · 月度: —"
+    private var lastCursorFetchAt: Date = .distantPast
+    
+    // GitHub Copilot Quota (Live Monthly Premium Requests from ~/.config/github-copilot)
+    @Published var isCopilotExhausted: Bool = false
+    @Published var copilot30dStr: String = "—"
+    @Published var copilotCapsuleText: String = "Copilot · 月度: —"
+    private var lastCopilotFetchAt: Date = .distantPast
+    
+    // Auto-Scan Mode (Enabled by default: continuously scans all quota-limited AI coding tools)
+    @Published var autoScanEnabled: Bool = UserDefaults.standard.object(forKey: "sysbar_ai_auto_scan") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(autoScanEnabled, forKey: "sysbar_ai_auto_scan")
+            if autoScanEnabled {
+                refreshAllLiveQuotas()
+            }
+        }
+    }
+    @Published var isScanning: Bool = false
+    
+    // Connection state observer (auto-show/hide top menu bar AI capsule)
+    var onConnectionStateChanged: (() -> Void)?
+    var onToggleAIMenuCapsule: ((Bool) -> Void)?
+    @Published var showAIMenuCapsulePreference: Bool = UserDefaults.standard.object(forKey: "sysbar_show_ai_item") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(showAIMenuCapsulePreference, forKey: "sysbar_show_ai_item")
+            onToggleAIMenuCapsule?(showAIMenuCapsulePreference)
+        }
+    }
+    
+    var connectedSources: [ActiveAISource] {
+        ActiveAISource.allCases.filter { isSourceConnected($0) }
+    }
+    
+    var hasAnyConnectedAI: Bool {
+        !connectedSources.isEmpty
+    }
+    
+    func isSourceConnected(_ source: ActiveAISource) -> Bool {
+        let p = profile(for: source)
+        return p.isActive || !p.categories.isEmpty
+    }
+    
+    func syncActiveStatusSourceIfNeeded() {
+        if !isSourceConnected(activeStatusAI), let firstConnected = connectedSources.first {
+            activeStatusAI = firstConnected
+            UserDefaults.standard.set(firstConnected.rawValue, forKey: "sysbar_active_status_ai")
+            onActiveAIChanged?()
+        }
+        onConnectionStateChanged?()
+    }
+    
+    func refreshAllLiveQuotas() {
+        DispatchQueue.main.async {
+            self.isScanning = true
+        }
+        refreshLocalQuota()
+        fetchAntigravityLiveDaemonQuota(force: true)
+        fetchCodexLiveQuota(force: true)
+        fetchClaudeLiveQuota(force: true)
+        fetchCursorLiveQuota(force: true)
+        fetchCopilotLiveQuota(force: true)
+        syncActiveStatusSourceIfNeeded()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
+            self?.isScanning = false
+        }
+    }
+    
+    func isAppInstalled(_ source: ActiveAISource) -> Bool {
+        let fm = FileManager.default
+        let home = NSHomeDirectory()
+        switch source {
+        case .antigravity:
+            return fm.fileExists(atPath: "/Applications/Antigravity.app")
+                || fm.fileExists(atPath: home + "/Applications/Antigravity.app")
+                || fm.fileExists(atPath: home + "/.gemini/antigravity")
+        case .codex:
+            return fm.fileExists(atPath: "/Applications/Codex.app")
+                || fm.fileExists(atPath: "/usr/local/bin/codex")
+                || fm.fileExists(atPath: "/opt/homebrew/bin/codex")
+                || fm.fileExists(atPath: home + "/.codex")
+        case .claude:
+            return fm.fileExists(atPath: "/usr/local/bin/claude")
+                || fm.fileExists(atPath: "/opt/homebrew/bin/claude")
+                || fm.fileExists(atPath: "/Applications/Claude.app")
+        case .cursor:
+            return fm.fileExists(atPath: "/Applications/Grok Build.app")
+                || fm.fileExists(atPath: "/Applications/Cursor.app")
+                || fm.fileExists(atPath: home + "/Library/Application Support/Grok Build/User/globalStorage/state.vscdb")
+                || fm.fileExists(atPath: home + "/Library/Application Support/Cursor/User/globalStorage/state.vscdb")
+        case .copilot:
+            return fm.fileExists(atPath: home + "/.config/github-copilot/hosts.json")
+                || fm.fileExists(atPath: home + "/.config/github-copilot/apps.json")
+        case .deepseek:
+            return fm.fileExists(atPath: home + "/.deepseek/config.json")
+                || fm.fileExists(atPath: home + "/.config/deepseek/config.json")
+        }
+    }
+    
+    func actionLabel(for source: ActiveAISource) -> String {
+        return isAppInstalled(source) ? "打开 ↗" : "下载 ↗"
+    }
+    
+    func openOrDownload(_ source: ActiveAISource) {
+        let fm = FileManager.default
+        let home = NSHomeDirectory()
+        switch source {
+        case .antigravity:
+            if fm.fileExists(atPath: "/Applications/Antigravity.app") {
+                NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Antigravity.app"))
+            } else if fm.fileExists(atPath: home + "/Applications/Antigravity.app") {
+                NSWorkspace.shared.open(URL(fileURLWithPath: home + "/Applications/Antigravity.app"))
+            } else if let url = URL(string: "https://antigravity.google") {
+                NSWorkspace.shared.open(url)
+            }
+        case .codex:
+            if fm.fileExists(atPath: "/Applications/Codex.app") {
+                NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Codex.app"))
+            } else if isAppInstalled(.codex) {
+                if let url = URL(string: "https://chatgpt.com/codex/settings/usage") {
+                    NSWorkspace.shared.open(url)
+                }
+            } else if let url = URL(string: "https://openai.com/codex") {
+                NSWorkspace.shared.open(url)
+            }
+        case .claude:
+            if fm.fileExists(atPath: "/Applications/Claude.app") {
+                NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Claude.app"))
+            } else if let url = URL(string: "https://claude.ai/code") {
+                NSWorkspace.shared.open(url)
+            }
+        case .cursor:
+            if fm.fileExists(atPath: "/Applications/Grok Build.app") {
+                NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Grok Build.app"))
+            } else if fm.fileExists(atPath: "/Applications/Cursor.app") {
+                NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Cursor.app"))
+            } else if let url = URL(string: "https://cursor.com") {
+                NSWorkspace.shared.open(url)
+            }
+        case .copilot:
+            if let url = URL(string: "https://github.com/settings/copilot") {
+                NSWorkspace.shared.open(url)
+            }
+        case .deepseek:
+            if let url = URL(string: "https://platform.deepseek.com") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+    }
     
     @Published var lastUpdated: String = "刚刚"
     
@@ -66,6 +230,8 @@ class QuotaManager: ObservableObject {
         case .antigravity: return antigravityProfile
         case .codex: return codexProfile
         case .claude: return claudeProfile
+        case .cursor: return cursorProfile
+        case .copilot: return copilotProfile
         case .deepseek: return deepseekProfile
         }
     }
@@ -77,7 +243,20 @@ class QuotaManager: ObservableObject {
         case .codex:
             return codexCapsuleText
         case .claude:
-            return claudeProfile.isActive ? "Claude · 已配置" : (ActiveAISource.claude.isDetectedOnMachine ? "Claude · 已检测" : "Claude · 待连接")
+            if !claudeProfile.categories.isEmpty {
+                return claudeCapsuleText
+            }
+            return claudeProfile.isActive ? "Claude · 已配置" : (ActiveAISource.claude.isDetectedOnMachine ? "Claude · 待登录" : "Claude · 未连接")
+        case .cursor:
+            if !cursorProfile.categories.isEmpty {
+                return cursorCapsuleText
+            }
+            return cursorProfile.isActive ? "Grok Build · 已连接" : (ActiveAISource.cursor.isDetectedOnMachine ? "Grok Build · 待登录" : "Grok Build · 未连接")
+        case .copilot:
+            if !copilotProfile.categories.isEmpty {
+                return copilotCapsuleText
+            }
+            return copilotProfile.isActive ? "Copilot · 已连接" : "Copilot · 未连接"
         case .deepseek:
             return deepseekProfile.accountType.contains("检测到") ? "DeepSeek · 已检测" : "DeepSeek · 待连接"
         }
@@ -121,6 +300,24 @@ class QuotaManager: ObservableObject {
             categories: []
         )
         
+        self.cursorProfile = AIProfileQuota(
+            brandName: "Grok Build",
+            accountEmail: "未登录 Grok Build 账户",
+            accountType: "xAI / SpaceX · 自动扫描 state.vscdb",
+            isActive: false,
+            lastRefreshed: "刚刚",
+            categories: []
+        )
+        
+        self.copilotProfile = AIProfileQuota(
+            brandName: "GitHub Copilot",
+            accountEmail: "未检测到 Copilot 凭据",
+            accountType: "GitHub · 自动扫描 hosts.json",
+            isActive: false,
+            lastRefreshed: "刚刚",
+            categories: []
+        )
+        
         self.deepseekProfile = AIProfileQuota(
             brandName: "DeepSeek",
             accountEmail: "未检测到本地凭据",
@@ -137,14 +334,23 @@ class QuotaManager: ObservableObject {
         }
         
         refreshLocalQuota()
-        fetchAntigravityLiveDaemonQuota(force: true)
-        fetchCodexLiveQuota(force: true)
+        if autoScanEnabled {
+            fetchAntigravityLiveDaemonQuota(force: true)
+            fetchCodexLiveQuota(force: true)
+            fetchClaudeLiveQuota(force: true)
+            fetchCursorLiveQuota(force: true)
+            fetchCopilotLiveQuota(force: true)
+        }
         setupFileWatchers()
         
-        // High-responsiveness polling timer (5.0s in background, instant on panel open or turn)
+        // High-responsiveness auto-scan polling timer (5.0s for fast local daemons, 60s throttled for cloud OAuth APIs)
         daemonPollingTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
-            self?.fetchAntigravityLiveDaemonQuota(force: false)
-            self?.fetchCodexLiveQuota(force: false)
+            guard let self = self, self.autoScanEnabled else { return }
+            self.fetchAntigravityLiveDaemonQuota(force: false)
+            self.fetchCodexLiveQuota(force: false)
+            self.fetchClaudeLiveQuota(force: false)
+            self.fetchCursorLiveQuota(force: false)
+            self.fetchCopilotLiveQuota(force: false)
         }
         if let t = daemonPollingTimer {
             RunLoop.main.add(t, forMode: .common)
@@ -604,8 +810,7 @@ class QuotaManager: ObservableObject {
                 formatter.dateFormat = "HH:mm:ss"
                 self.lastUpdated = formatter.string(from: Date())
                 self.onActiveAIChanged?()
-                
-                // Write back fresh live values to ~/.gemini/antigravity/usage.json without triggering loop
+                self.syncActiveStatusSourceIfNeeded()
                 var usageDict: [String: Any] = [
                     "plan": self.rawAccountPlan,
                     "model": self.antigravityModelName,
@@ -797,6 +1002,7 @@ class QuotaManager: ObservableObject {
                     )
                 ]
                 self.onActiveAIChanged?()
+                self.syncActiveStatusSourceIfNeeded()
                 
                 // Write back fresh cache to ~/.config/codex/usage.json
                 var cacheDict: [String: Any] = [
@@ -817,6 +1023,375 @@ class QuotaManager: ObservableObject {
             }
         }
         task.resume()
+    }
+    
+    // MARK: - Live Anthropic Claude Code OAuth Usage Quota
+    func fetchClaudeLiveQuota(force: Bool = false) {
+        let now = Date()
+        if !force && now.timeIntervalSince(lastClaudeFetchAt) < 60.0 {
+            return
+        }
+        lastClaudeFetchAt = now
+        
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            guard let creds = self.readClaudeOAuthCredentials() else {
+                DispatchQueue.main.async {
+                    self.syncActiveStatusSourceIfNeeded()
+                }
+                return
+            }
+            
+            let emailHint = self.readClaudeAccountEmail()
+            
+            guard let url = URL(string: "https://api.anthropic.com/api/oauth/usage") else { return }
+            var req = URLRequest(url: url)
+            req.httpMethod = "GET"
+            req.timeoutInterval = 8.0
+            req.setValue("Bearer \(creds.accessToken)", forHTTPHeaderField: "Authorization")
+            req.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue("Pulse/1.5", forHTTPHeaderField: "User-Agent")
+            
+            let task = URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+                guard let self = self,
+                      error == nil,
+                      let http = response as? HTTPURLResponse,
+                      (200..<300).contains(http.statusCode),
+                      let data = data,
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    return
+                }
+                
+                let fiveHour = json["five_hour"] as? [String: Any]
+                let sevenDay = json["seven_day"] as? [String: Any]
+                
+                let u5 = (fiveHour?["utilization"] as? Double) ?? -1.0
+                let u7 = (sevenDay?["utilization"] as? Double) ?? -1.0
+                
+                let rem5 = u5 >= 0 ? max(0.0, min(100.0, round(100.0 - u5))) : -1.0
+                let rem7 = u7 >= 0 ? max(0.0, min(100.0, round(100.0 - u7))) : -1.0
+                
+                let r5Text = self.formatISOResetCountdown(fiveHour?["resets_at"] as? String, usedPct: u5)
+                let r7Text = self.formatISOResetCountdown(sevenDay?["resets_at"] as? String, usedPct: u7)
+                let exhausted = (rem5 >= 0 && rem5 <= 0) || (rem7 >= 0 && rem7 <= 0)
+                
+                DispatchQueue.main.async {
+                    self.isClaudeExhausted = exhausted
+                    self.claude5hStr = quotaString(rem5)
+                    self.claude7dStr = quotaString(rem7)
+                    self.claudeCapsuleText = exhausted
+                        ? "Claude · 额度已用尽"
+                        : "Claude · 5h: \(self.claude5hStr) · 7d: \(self.claude7dStr)"
+                    
+                    self.claudeProfile.isActive = true
+                    if let em = emailHint, !em.isEmpty {
+                        self.claudeProfile.accountEmail = em
+                    } else if self.claudeProfile.accountEmail.contains("未") {
+                        self.claudeProfile.accountEmail = "Claude Code OAuth"
+                    }
+                    let planLabel = creds.subscriptionType?.capitalized ?? "Pro / Max"
+                    self.claudeProfile.accountType = "Claude \(planLabel) · 本机实时配额"
+                    self.claudeProfile.categories = [
+                        ModelCategoryQuota(
+                            categoryName: "Claude Code 全模型配额",
+                            windows: [
+                                RollingWindowQuota(windowLabel: "5h", percent: rem5, resetText: r5Text, isExhausted: rem5 >= 0 && rem5 <= 0),
+                                RollingWindowQuota(windowLabel: "7d", percent: rem7, resetText: r7Text, isExhausted: rem7 >= 0 && rem7 <= 0)
+                            ]
+                        )
+                    ]
+                    let fmt = DateFormatter()
+                    fmt.dateFormat = "HH:mm"
+                    self.claudeProfile.lastRefreshed = fmt.string(from: Date())
+                    self.onActiveAIChanged?()
+                    self.syncActiveStatusSourceIfNeeded()
+                }
+            }
+            task.resume()
+        }
+    }
+    
+    private func readClaudeOAuthCredentials() -> (accessToken: String, subscriptionType: String?)? {
+        // 1. Try ~/.claude/.credentials.json first (no Keychain prompt)
+        let filePath = NSHomeDirectory() + "/.claude/.credentials.json"
+        if let data = FileManager.default.contents(atPath: filePath),
+           let parsed = parseClaudeOAuthJSON(data) {
+            return parsed
+        }
+        // 2. Fallback to macOS Keychain ("Claude Code-credentials")
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "Claude Code-credentials",
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecSuccess, let data = result as? Data {
+            return parseClaudeOAuthJSON(data)
+        }
+        return nil
+    }
+    
+    private func parseClaudeOAuthJSON(_ data: Data) -> (accessToken: String, subscriptionType: String?)? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let oauth = json["claudeAiOauth"] as? [String: Any],
+              let token = oauth["accessToken"] as? String, !token.isEmpty else {
+            return nil
+        }
+        return (token, oauth["subscriptionType"] as? String)
+    }
+    
+    private func readClaudeAccountEmail() -> String? {
+        let path = NSHomeDirectory() + "/.claude.json"
+        guard let data = FileManager.default.contents(atPath: path),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let acct = json["oauthAccount"] as? [String: Any] else {
+            return nil
+        }
+        let email = acct["emailAddress"] as? String ?? ""
+        let name = acct["displayName"] as? String ?? ""
+        if !name.isEmpty && !email.isEmpty { return "\(name) (\(email))" }
+        return email.isEmpty ? nil : email
+    }
+    
+    private func formatISOResetCountdown(_ iso: String?, usedPct: Double) -> String {
+        if usedPct >= 0 && usedPct <= 0.1 {
+            return "配额充足 · 100% 剩余未消耗"
+        }
+        guard let iso = iso, !iso.isEmpty else {
+            return usedPct >= 0 ? "周期配额已使用 \(Int(usedPct))%" : "重置时间未知"
+        }
+        let isoFmt = ISO8601DateFormatter()
+        isoFmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var date = isoFmt.date(from: iso)
+        if date == nil {
+            isoFmt.formatOptions = [.withInternetDateTime]
+            date = isoFmt.date(from: iso)
+        }
+        guard let target = date else { return "重置时间未知" }
+        let sec = Int(target.timeIntervalSinceNow)
+        if sec <= 0 { return "即将刷新" }
+        let days = sec / 86400
+        let hours = (sec % 86400) / 3600
+        let mins = (sec % 3600) / 60
+        if days > 0 { return "将于 \(days) 天 \(hours) 小时后完全刷新" }
+        if hours > 0 { return "将于 \(hours) 小时 \(mins) 分钟后完全刷新" }
+        return "将于 \(max(1, mins)) 分钟后完全刷新"
+    }
+    
+    // MARK: - Live Cursor Monthly Quota (Auto-Scan state.vscdb -> api2.cursor.sh / cursor.com)
+    func fetchCursorLiveQuota(force: Bool = false) {
+        let now = Date()
+        if !force && now.timeIntervalSince(lastCursorFetchAt) < 60.0 {
+            return
+        }
+        lastCursorFetchAt = now
+        
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            let home = NSHomeDirectory()
+            let candidatePaths = [
+                home + "/Library/Application Support/Grok Build/User/globalStorage/state.vscdb",
+                home + "/Library/Application Support/Cursor/User/globalStorage/state.vscdb"
+            ]
+            guard let dbPath = candidatePaths.first(where: { FileManager.default.fileExists(atPath: $0) }) else { return }
+            
+            var db: OpaquePointer?
+            guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let handle = db else {
+                return
+            }
+            defer { sqlite3_close(handle) }
+            
+            func readKey(_ key: String) -> String? {
+                let sql = "SELECT value FROM ItemTable WHERE key = ? LIMIT 1"
+                var stmt: OpaquePointer?
+                guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+                defer { sqlite3_finalize(stmt) }
+                sqlite3_bind_text(stmt, 1, (key as NSString).utf8String, -1, nil)
+                if sqlite3_step(stmt) == SQLITE_ROW, let cStr = sqlite3_column_text(stmt, 0) {
+                    return String(cString: cStr)
+                }
+                return nil
+            }
+            
+            let token = readKey("cursorAuth/accessToken")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let email = readKey("cursorAuth/cachedEmail")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let plan = readKey("cursorAuth/stripeMembershipType")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Pro"
+            
+            guard !token.isEmpty else {
+                DispatchQueue.main.async {
+                    self.cursorProfile.isActive = false
+                    self.cursorProfile.accountEmail = "未登录 Grok Build 账户"
+                    self.cursorProfile.accountType = ActiveAISource.cursor.isDetectedOnMachine ? "已检测到 Grok Build · 待登录" : "未检测到 Grok Build"
+                    self.cursorProfile.categories = []
+                    self.syncActiveStatusSourceIfNeeded()
+                }
+                return
+            }
+            
+            // Extract userId (sub) from JWT payload if available
+            var userId = ""
+            let jwtParts = token.split(separator: ".")
+            if jwtParts.count >= 2 {
+                var b64 = String(jwtParts[1])
+                while b64.count % 4 != 0 { b64.append("=") }
+                b64 = b64.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+                if let pData = Data(base64Encoded: b64),
+                   let claims = try? JSONSerialization.jsonObject(with: pData) as? [String: Any],
+                   let sub = claims["sub"] as? String {
+                    userId = sub.components(separatedBy: "|").last ?? sub
+                }
+            }
+            
+            let urlStr = userId.isEmpty ? "https://cursor.com/api/usage" : "https://cursor.com/api/usage?user=\(userId)"
+            guard let url = URL(string: urlStr) else { return }
+            var req = URLRequest(url: url)
+            req.httpMethod = "GET"
+            req.timeoutInterval = 8.0
+            if !userId.isEmpty {
+                req.setValue("WorkosCursorSessionToken=\(userId)%3A%3A\(token)", forHTTPHeaderField: "Cookie")
+            }
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            
+            let task = URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+                guard let self = self,
+                      error == nil,
+                      let http = response as? HTTPURLResponse,
+                      (200..<300).contains(http.statusCode),
+                      let data = data,
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    return
+                }
+                
+                // Cursor returns {"gpt-4": {"numRequests": X, "maxRequestUsage": Y}, "startOfMonth": "..."}
+                let primaryBucket = (json["gpt-4"] as? [String: Any]) ?? (json["gpt-4o"] as? [String: Any])
+                let used = (primaryBucket?["numRequests"] as? Double) ?? 0.0
+                let maxReq = (primaryBucket?["maxRequestUsage"] as? Double) ?? 500.0
+                let remPct = maxReq > 0 ? max(0.0, min(100.0, round((1.0 - used / maxReq) * 100.0))) : 100.0
+                let exhausted = remPct <= 0.0
+                let resetText = "已用 \(Int(used)) / \(Int(maxReq)) 次快速请求"
+                
+                DispatchQueue.main.async {
+                    self.isCursorExhausted = exhausted
+                    self.cursor30dStr = quotaString(remPct)
+                    self.cursorCapsuleText = exhausted ? "Grok Build · 额度已用尽" : "Grok Build · 月度: \(self.cursor30dStr)"
+                    self.cursorProfile.isActive = true
+                    self.cursorProfile.accountEmail = email.isEmpty ? "Grok Build 账户" : email
+                    self.cursorProfile.accountType = "Grok Build \(plan.capitalized) · 月度配额"
+                    self.cursorProfile.categories = [
+                        ModelCategoryQuota(
+                            categoryName: "Grok Build Premium Requests",
+                            windows: [
+                                RollingWindowQuota(windowLabel: "30d", percent: remPct, resetText: resetText, isExhausted: exhausted)
+                            ]
+                        )
+                    ]
+                    let fmt = DateFormatter()
+                    fmt.dateFormat = "HH:mm"
+                    self.cursorProfile.lastRefreshed = fmt.string(from: Date())
+                    self.onActiveAIChanged?()
+                    self.syncActiveStatusSourceIfNeeded()
+                }
+            }
+            task.resume()
+        }
+    }
+    
+    // MARK: - Live GitHub Copilot Monthly Premium Quota (Auto-Scan ~/.config/github-copilot)
+    func fetchCopilotLiveQuota(force: Bool = false) {
+        let now = Date()
+        if !force && now.timeIntervalSince(lastCopilotFetchAt) < 60.0 {
+            return
+        }
+        lastCopilotFetchAt = now
+        
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            guard let creds = self.readCopilotOAuthToken() else {
+                DispatchQueue.main.async {
+                    self.copilotProfile.isActive = false
+                    self.copilotProfile.categories = []
+                    self.syncActiveStatusSourceIfNeeded()
+                }
+                return
+            }
+            
+            guard let url = URL(string: "https://api.github.com/copilot_internal/user") else { return }
+            var req = URLRequest(url: url)
+            req.httpMethod = "GET"
+            req.timeoutInterval = 8.0
+            req.setValue("token \(creds.token)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue("vscode/1.96.0", forHTTPHeaderField: "Editor-Version")
+            req.setValue("copilot-chat/0.24.0", forHTTPHeaderField: "Editor-Plugin-Version")
+            
+            let task = URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+                guard let self = self,
+                      error == nil,
+                      let http = response as? HTTPURLResponse,
+                      (200..<300).contains(http.statusCode),
+                      let data = data,
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    return
+                }
+                
+                let plan = (json["copilot_plan"] as? String) ?? "Pro"
+                let resetDate = (json["quota_reset_date"] as? String) ?? ""
+                let snapshots = json["quota_snapshots"] as? [String: Any]
+                let premium = (snapshots?["premium_interactions"] as? [String: Any]) ?? (snapshots?["chat"] as? [String: Any])
+                
+                let remPct: Double
+                if let pctRem = premium?["percent_remaining"] as? Double {
+                    remPct = max(0.0, min(100.0, round(pctRem)))
+                } else {
+                    remPct = 100.0
+                }
+                let exhausted = remPct <= 0.0
+                let resetText = resetDate.isEmpty ? "月度高级请求配额" : "重置日期 \(resetDate.prefix(10))"
+                
+                DispatchQueue.main.async {
+                    self.isCopilotExhausted = exhausted
+                    self.copilot30dStr = quotaString(remPct)
+                    self.copilotCapsuleText = exhausted ? "Copilot · 额度已用尽" : "Copilot · 月度: \(self.copilot30dStr)"
+                    self.copilotProfile.isActive = true
+                    self.copilotProfile.accountEmail = creds.user.isEmpty ? "GitHub Copilot" : creds.user
+                    self.copilotProfile.accountType = "GitHub Copilot \(plan.capitalized) · 月度配额"
+                    self.copilotProfile.categories = [
+                        ModelCategoryQuota(
+                            categoryName: "Copilot Premium Requests",
+                            windows: [
+                                RollingWindowQuota(windowLabel: "30d", percent: remPct, resetText: resetText, isExhausted: exhausted)
+                            ]
+                        )
+                    ]
+                    let fmt = DateFormatter()
+                    fmt.dateFormat = "HH:mm"
+                    self.copilotProfile.lastRefreshed = fmt.string(from: Date())
+                    self.onActiveAIChanged?()
+                    self.syncActiveStatusSourceIfNeeded()
+                }
+            }
+            task.resume()
+        }
+    }
+    
+    private func readCopilotOAuthToken() -> (token: String, user: String)? {
+        let home = NSHomeDirectory()
+        for path in [home + "/.config/github-copilot/hosts.json", home + "/.config/github-copilot/apps.json"] {
+            guard let data = FileManager.default.contents(atPath: path),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            for (_, val) in json {
+                if let entry = val as? [String: Any],
+                   let token = entry["oauth_token"] as? String, !token.isEmpty {
+                    let user = (entry["user"] as? String) ?? ""
+                    return (token, user)
+                }
+            }
+        }
+        return nil
     }
 }
 

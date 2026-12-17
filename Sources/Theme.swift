@@ -303,6 +303,47 @@ struct IndustrialCardModifier: ViewModifier {
     }
 }
 
+// MARK: - Circular Country Flag Badge (Full-Bleed Cropped Circle from Emoji or ISO Code)
+struct CircularFlagBadge: View {
+    let flag: String
+    var locationHint: String = ""
+    var size: CGFloat = 14
+    
+    private var resolvedFlag: String {
+        let trimmed = flag.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        // Derive regional indicator flag emoji from leading 2-letter ISO country code (e.g. "US · San Jose" -> "🇺🇸")
+        let token = locationHint.trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .first ?? ""
+        if token.count == 2, token.allSatisfy({ $0.isASCII && $0.isLetter }) {
+            let base: UInt32 = 127397
+            var scalars = String.UnicodeScalarView()
+            for scalar in token.uppercased().unicodeScalars {
+                if let regional = UnicodeScalar(base + scalar.value) {
+                    scalars.append(regional)
+                }
+            }
+            return String(scalars)
+        }
+        return ""
+    }
+    
+    var body: some View {
+        let glyph = resolvedFlag
+        if !glyph.isEmpty {
+            Text(glyph)
+                .font(.system(size: size * 1.42))
+                .frame(width: size, height: size)
+                .clipShape(Circle())
+                .overlay(
+                    Circle()
+                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
+                )
+        }
+    }
+}
+
 // MARK: - Emil Kowalski Spring Press Button Style (:active scale(0.96) with instant response)
 struct SpringPressButtonStyle: ButtonStyle {
     var scale: CGFloat = 0.96

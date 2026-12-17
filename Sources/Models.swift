@@ -29,6 +29,8 @@ enum ActiveAISource: String, CaseIterable, Codable {
     case antigravity = "antigravity"
     case codex = "codex"
     case claude = "claude"
+    case cursor = "cursor"
+    case copilot = "copilot"
     case deepseek = "deepseek"
     
     var title: String {
@@ -36,6 +38,8 @@ enum ActiveAISource: String, CaseIterable, Codable {
         case .antigravity: return "Antigravity"
         case .codex: return "Codex"
         case .claude: return "Claude"
+        case .cursor: return "Grok Build"
+        case .copilot: return "Copilot"
         case .deepseek: return "DeepSeek"
         }
     }
@@ -45,6 +49,8 @@ enum ActiveAISource: String, CaseIterable, Codable {
         case .antigravity: return "Google AI"
         case .codex: return "OpenAI"
         case .claude: return "Anthropic"
+        case .cursor: return "xAI / SpaceX"
+        case .copilot: return "GitHub"
         case .deepseek: return "DeepSeek"
         }
     }
@@ -54,6 +60,8 @@ enum ActiveAISource: String, CaseIterable, Codable {
         case .antigravity: return "sparkles"
         case .codex: return "bolt.fill"
         case .claude: return "asterisk"
+        case .cursor: return "cursorarrow.rays"
+        case .copilot: return "airplane"
         case .deepseek: return "circle.hexagongrid.fill"
         }
     }
@@ -63,6 +71,8 @@ enum ActiveAISource: String, CaseIterable, Codable {
         case .antigravity: return 0x9054FF // Updated Purple
         case .codex: return 0x1FE3D2       // Updated Blue
         case .claude: return 0xE46C10      // Updated Orange
+        case .cursor: return 0x1FE3D2      // Cyan
+        case .copilot: return 0x9054FF     // Purple
         case .deepseek: return 0x1FE3D2    // Updated Cyan / Blue
         }
     }
@@ -78,10 +88,19 @@ enum ActiveAISource: String, CaseIterable, Codable {
                    FileManager.default.fileExists(atPath: home + "/.config/codex/usage.json")
         case .claude:
             return FileManager.default.fileExists(atPath: "/usr/local/bin/claude") ||
+                   FileManager.default.fileExists(atPath: "/opt/homebrew/bin/claude") ||
                    FileManager.default.fileExists(atPath: "/Applications/Claude.app") ||
                    FileManager.default.fileExists(atPath: home + "/.claude.json") ||
                    FileManager.default.fileExists(atPath: home + "/.claude") ||
                    FileManager.default.fileExists(atPath: home + "/Library/Application Support/Claude")
+        case .cursor:
+            return FileManager.default.fileExists(atPath: "/Applications/Grok Build.app") ||
+                   FileManager.default.fileExists(atPath: "/Applications/Cursor.app") ||
+                   FileManager.default.fileExists(atPath: home + "/Library/Application Support/Grok Build/User/globalStorage/state.vscdb") ||
+                   FileManager.default.fileExists(atPath: home + "/Library/Application Support/Cursor/User/globalStorage/state.vscdb")
+        case .copilot:
+            return FileManager.default.fileExists(atPath: home + "/.config/github-copilot/hosts.json") ||
+                   FileManager.default.fileExists(atPath: home + "/.config/github-copilot/apps.json")
         case .deepseek:
             return FileManager.default.fileExists(atPath: home + "/.deepseek") ||
                    FileManager.default.fileExists(atPath: home + "/.config/deepseek")
@@ -103,7 +122,13 @@ enum ActiveAISource: String, CaseIterable, Codable {
             if FileManager.default.fileExists(atPath: keyFile) {
                 return true
             }
-            return false
+            return FileManager.default.fileExists(atPath: home + "/.claude/.credentials.json")
+        case .cursor:
+            return FileManager.default.fileExists(atPath: home + "/Library/Application Support/Grok Build/User/globalStorage/state.vscdb") ||
+                   FileManager.default.fileExists(atPath: home + "/Library/Application Support/Cursor/User/globalStorage/state.vscdb")
+        case .copilot:
+            return FileManager.default.fileExists(atPath: home + "/.config/github-copilot/hosts.json") ||
+                   FileManager.default.fileExists(atPath: home + "/.config/github-copilot/apps.json")
         case .deepseek:
             return FileManager.default.fileExists(atPath: home + "/.deepseek/config.json")
         }

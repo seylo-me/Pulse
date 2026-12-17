@@ -201,8 +201,30 @@ class StatusBarController: NSObject, NSWindowDelegate {
             if showSys {
                 setupSystemStatusItem()
             }
-            if showAI {
+            if showAI && (quotaMgr.hasAnyConnectedAI || !showSys) {
                 setupAIStatusItem()
+            }
+        }
+    }
+    
+    /// Smart Menu Bar AI Capsule Visibility:
+    /// Automatically hides the AI capsule when 0 AI agents are connected (if system hardware bar is visible),
+    /// and automatically shows it once any AI agent connects (unless user disabled it in Preferences).
+    private func reconcileAIStatusItemVisibility() {
+        let userWantsAI = UserDefaults.standard.object(forKey: userDefaultsKeyShowAI) as? Bool ?? true
+        let shouldShowAI = userWantsAI && (quotaMgr.hasAnyConnectedAI || systemStatusItem == nil)
+        if shouldShowAI {
+            if aiStatusItem == nil {
+                setupAIStatusItem()
+            } else {
+                updateAISize()
+            }
+        } else {
+            if aiStatusItem != nil && systemStatusItem != nil {
+                aiItemView?.removeFromSuperview()
+                aiItemView = nil
+                layoutMenuItem()
+                syncStatusItemFlags()
             }
         }
     }
@@ -251,10 +273,19 @@ class StatusBarController: NSObject, NSWindowDelegate {
     
     private func updateAISize() {
         guard let view = aiItemView else { return }
+        let exhausted: Bool = {
+            switch quotaMgr.activeStatusAI {
+            case .codex: return quotaMgr.isCodexExhausted
+            case .claude: return quotaMgr.isClaudeExhausted
+            case .cursor: return quotaMgr.isCursorExhausted
+            case .copilot: return quotaMgr.isCopilotExhausted
+            default: return false
+            }
+        }()
         view.update(
             activeSource: quotaMgr.activeStatusAI,
             text: quotaMgr.activeCapsuleText,
-            isExhausted: (quotaMgr.activeStatusAI == .codex ? quotaMgr.isCodexExhausted : false)
+            isExhausted: exhausted
         )
         layoutMenuItem()
     }
@@ -272,7 +303,20 @@ class StatusBarController: NSObject, NSWindowDelegate {
     private func setupCallbacks() {
         quotaMgr.onActiveAIChanged = { [weak self] in
             DispatchQueue.main.async {
+                self?.reconcileAIStatusItemVisibility()
                 self?.updateAISize()
+            }
+        }
+        
+        quotaMgr.onConnectionStateChanged = { [weak self] in
+            DispatchQueue.main.async {
+                self?.reconcileAIStatusItemVisibility()
+            }
+        }
+        
+        quotaMgr.onToggleAIMenuCapsule = { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.reconcileAIStatusItemVisibility()
             }
         }
         

@@ -449,6 +449,10 @@ struct PulseDetailWindowView: View {
     private var aiSummaryCard: some View {
         let agy = quotaMgr.antigravityProfile
         let cdx = quotaMgr.codexProfile
+        let claude = quotaMgr.claudeProfile
+        let cursor = quotaMgr.cursorProfile
+        let copilot = quotaMgr.copilotProfile
+        let hasAnyQuota = !agy.categories.isEmpty || !cdx.categories.isEmpty || !claude.categories.isEmpty || !cursor.categories.isEmpty || !copilot.categories.isEmpty
         
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -456,16 +460,18 @@ struct PulseDetailWindowView: View {
                     .font(.pingFangSC(13, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(width: QuotaColumns.provider, alignment: .leading)
-                Text("5 小时")
-                    .font(.pingFangSC(11, weight: .medium))
-                    .foregroundColor(ThemeColors.textMuted)
-                    .frame(width: QuotaColumns.period, alignment: .leading)
-                Text("7 天")
-                    .font(.pingFangSC(11, weight: .medium))
-                    .foregroundColor(ThemeColors.textMuted)
+                if hasAnyQuota {
+                    Text("5 小时")
+                        .font(.pingFangSC(11, weight: .medium))
+                        .foregroundColor(ThemeColors.textMuted)
+                        .frame(width: QuotaColumns.period, alignment: .leading)
+                    Text("7 天")
+                        .font(.pingFangSC(11, weight: .medium))
+                        .foregroundColor(ThemeColors.textMuted)
+                }
                 Spacer()
-                Button(action: { monitor.selectedDetailModule = .aiQuota }) {
-                    Text("查看全部 ↗")
+                Button(action: { monitor.selectedDetailModule = hasAnyQuota ? .aiQuota : .services }) {
+                    Text(hasAnyQuota ? "查看全部 ↗" : "管理服务 ↗")
                         .font(.pingFangSC(11, weight: .medium))
                         .foregroundColor(ThemeColors.accentPurple)
                 }
@@ -473,23 +479,84 @@ struct PulseDetailWindowView: View {
                 .disableFocusRing()
             }
             
-            Spacer().frame(height: 2)
-            
-            if agy.categories.isEmpty && cdx.categories.isEmpty { Text("暂无额度数据").foregroundColor(.secondary) }
-            ForEach(agy.categories) { cat in
-                let w5 = cat.windows.first(where: { $0.windowLabel == "5h" })?.percent ?? -1
-                let w7 = cat.windows.first(where: { $0.windowLabel == "7d" })?.percent ?? -1
-                aiSummaryRow(iconName: "Antigravity", brand: "Antigravity", sub: cat.categoryName.quotaLabel, p5: w5, p7: w7)
-            }
-            
-            if let cdxCat = cdx.categories.first {
-                let w5 = cdxCat.windows.first(where: { $0.windowLabel == "5h" })?.percent ?? -1
-                let w7 = cdxCat.windows.first(where: { $0.windowLabel == "7d" })?.percent ?? -1
-                aiSummaryRow(iconName: "Codex", brand: "Codex", sub: "", p5: w5, p7: w7)
+            if !hasAnyQuota {
+                // ── Exact Figma 215:4738 Dashboard Empty State (2 Side-by-Side Provider Launch Tiles)
+                Text("登录本机应用后，即可在这里查看剩余额度和重置时间。")
+                    .font(.pingFangSC(11.5, weight: .regular))
+                    .foregroundColor(ThemeColors.textMuted)
+                    .padding(.top, -4)
+                
+                HStack(spacing: 12) {
+                    dashboardEmptyProviderTile(source: .antigravity, iconName: "Antigravity", name: "Antigravity")
+                    dashboardEmptyProviderTile(source: .codex, iconName: "Codex", name: "Codex")
+                }
+                .padding(.top, 4)
+            } else {
+                Spacer().frame(height: 2)
+                
+                ForEach(agy.categories) { cat in
+                    let w5 = cat.windows.first(where: { $0.windowLabel == "5h" })?.percent ?? -1
+                    let w7 = cat.windows.first(where: { $0.windowLabel == "7d" })?.percent ?? -1
+                    aiSummaryRow(iconName: "Antigravity", brand: "Antigravity", sub: cat.categoryName.quotaLabel, p5: w5, p7: w7)
+                }
+                
+                if let cdxCat = cdx.categories.first {
+                    let w5 = cdxCat.windows.first(where: { $0.windowLabel == "5h" })?.percent ?? -1
+                    let w7 = cdxCat.windows.first(where: { $0.windowLabel == "7d" })?.percent ?? -1
+                    aiSummaryRow(iconName: "Codex", brand: "Codex", sub: "", p5: w5, p7: w7)
+                }
+                
+                if let claudeCat = claude.categories.first {
+                    let w5 = claudeCat.windows.first(where: { $0.windowLabel == "5h" })?.percent ?? -1
+                    let w7 = claudeCat.windows.first(where: { $0.windowLabel == "7d" })?.percent ?? -1
+                    aiSummaryRow(iconName: "Claude", brand: "Claude Code", sub: "", p5: w5, p7: w7)
+                }
+                
+                if let cursorCat = cursor.categories.first {
+                    let w30 = cursorCat.windows.first(where: { $0.windowLabel == "30d" })?.percent ?? -1
+                    aiSummaryRow(iconName: "Cursor", brand: "Grok Build", sub: "月度", p5: -1, p7: w30)
+                }
+                
+                if let copilotCat = copilot.categories.first {
+                    let w30 = copilotCat.windows.first(where: { $0.windowLabel == "30d" })?.percent ?? -1
+                    aiSummaryRow(iconName: "GitHub Copilot", brand: "Copilot", sub: "月度", p5: -1, p7: w30)
+                }
             }
         }
         .padding(18)
         .desktopCard()
+    }
+    
+    private func dashboardEmptyProviderTile(source: ActiveAISource, iconName: String, name: String) -> some View {
+        HStack(spacing: 10) {
+            if let img = AIStatusBarView.loadResourceImage(named: iconName) {
+                Image(nsImage: img)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 18, height: 18)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+            }
+            Text(name)
+                .font(.sfMono(12.5, weight: .semibold))
+                .foregroundColor(.white)
+            Spacer()
+            Button(action: {
+                quotaMgr.openOrDownload(source)
+            }) {
+                Text(quotaMgr.actionLabel(for: source))
+                    .font(.pingFangSC(11, weight: .medium))
+                    .foregroundColor(ThemeColors.accentPurple)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(ThemeColors.accentPurple.opacity(0.16), in: Capsule())
+            }
+            .buttonStyle(.springPress(scale: 0.96))
+            .disableFocusRing()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
     
     private func aiSummaryRow(iconName: String, brand: String, sub: String, p5: Double, p7: Double) -> some View {
@@ -620,9 +687,14 @@ struct PulseDetailWindowView: View {
                             .foregroundColor(ThemeColors.textMuted)
                     }
                     
-                    networkInfoRow(label: monitor.networkInfo.isProxyActive ? "代理出口" : "公网出口", value: monitor.networkInfo.publicIPv4, location: monitor.networkInfo.proxyLocation)
+                    networkInfoRow(
+                        label: monitor.networkInfo.isProxyActive ? "代理出口" : "公网出口",
+                        value: monitor.networkInfo.publicIPv4,
+                        location: monitor.networkInfo.proxyLocation,
+                        flag: monitor.networkInfo.countryFlag
+                    )
                     Rectangle().fill(Color.white.opacity(0.04)).frame(height: 0.5)
-                    networkInfoRow(label:"直连",value:monitor.networkInfo.directIPv4, location:monitor.networkInfo.directLocation)
+                    networkInfoRow(label: "直连", value: monitor.networkInfo.directIPv4, location: monitor.networkInfo.directLocation)
                     Rectangle().fill(Color.white.opacity(0.04)).frame(height: 0.5)
                     networkInfoRow(label: "本地", value: monitor.networkInfo.localIPv4)
                 }
@@ -697,16 +769,27 @@ struct PulseDetailWindowView: View {
         }
     }
     
-    private func networkInfoRow(label: String, value: String, location: String = "") -> some View {
-        HStack {
+    private func networkInfoRow(label: String, value: String, location: String = "", flag: String = "") -> some View {
+        HStack(spacing: 8) {
             Text(label)
                 .font(.pingFangSC(11.5))
                 .foregroundColor(ThemeColors.textMuted)
             Spacer()
-            Text(value.maskedIP + "  " + location).help("点击复制完整 IP")
-                .font(.sfMono(11.5, weight: .medium))
-                .foregroundColor(.white)
-                .onTapGesture { copyToClipboard(value, label: label) }
+            HStack(spacing: 6) {
+                Text(value)
+                    .font(.sfMono(11.5, weight: .medium))
+                    .foregroundColor(.white)
+                if !location.isEmpty {
+                    if !flag.isEmpty || label.contains("代理") || label.contains("公网") {
+                        CircularFlagBadge(flag: flag, locationHint: location, size: 14)
+                    }
+                    Text(location)
+                        .font(.sfMono(11.5, weight: .medium))
+                        .foregroundColor(ThemeColors.textSecondary)
+                }
+            }
+            .help("点击复制完整 IP")
+            .onTapGesture { copyToClipboard(value, label: label) }
         }
     }
     
@@ -777,73 +860,172 @@ struct PulseDetailWindowView: View {
     private var aiQuotaPage: some View {
         let agy = quotaMgr.antigravityProfile
         let cdx = quotaMgr.codexProfile
-        let modelCount = agy.categories.count + cdx.categories.count
+        let claude = quotaMgr.claudeProfile
+        let cursor = quotaMgr.cursorProfile
+        let copilot = quotaMgr.copilotProfile
+        let modelCount = agy.categories.count + cdx.categories.count + claude.categories.count + cursor.categories.count + copilot.categories.count
+        let hasAnyQuota = modelCount > 0
         
         return VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top) {
-                pageHeader(title: "AI 额度", subtitle: "已连接 \(connected) 个服务  /  \(modelCount) 组模型")
+                pageHeader(
+                    title: "AI 额度",
+                    subtitle: quotaMgr.hasAnyConnectedAI
+                        ? "已连接 \(quotaMgr.connectedSources.count) 个服务  /  \(modelCount) 组模型"
+                        : "尚未连接 AI 服务"
+                )
                 Spacer()
-                Button(action: {
-                    quotaMgr.fetchAntigravityLiveDaemonQuota(force: true)
-                    quotaMgr.fetchCodexLiveQuota(force: true)
-                }) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 10.5))
-                        Text("刷新")
+                HStack(spacing: 8) {
+                    // Auto-Scan Mode Status Pill
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(quotaMgr.autoScanEnabled ? ThemeColors.accentGreen : ThemeColors.textMuted)
+                            .frame(width: 6, height: 6)
+                        Text(quotaMgr.isScanning ? "扫描中..." : (quotaMgr.autoScanEnabled ? "自动扫描已开启" : "自动扫描已关闭"))
                             .font(.pingFangSC(11, weight: .medium))
+                            .foregroundColor(quotaMgr.autoScanEnabled ? ThemeColors.accentGreen : ThemeColors.textMuted)
                     }
-                    .foregroundColor(ThemeColors.textSecondary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                    .background((quotaMgr.autoScanEnabled ? ThemeColors.accentGreen.opacity(0.12) : Color.white.opacity(0.05)), in: Capsule())
+                    
+                    Button(action: {
+                        quotaMgr.refreshAllLiveQuotas()
+                    }) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 10.5))
+                            Text("扫描")
+                                .font(.pingFangSC(11, weight: .medium))
+                        }
+                        .foregroundColor(ThemeColors.textSecondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                    }
+                    .buttonStyle(.springPress(scale: 0.96))
+                    .disableFocusRing()
                 }
-                .buttonStyle(.springPress(scale: 0.96))
-                .disableFocusRing()
             }
             
-            // Top 2 Account Cards
+            // Account Cards (Antigravity + Codex + any other connected services)
             HStack(spacing: 16) {
-                aiAccountCard(iconName: "Antigravity", name: "Antigravity", plan: agy.plan, email: agy.accountEmail, active: agy.ready)
-                aiAccountCard(iconName: "Codex", name: "Codex", plan: cdx.plan, email: cdx.accountEmail, active: cdx.ready)
+                aiAccountCard(source: .antigravity, iconName: "Antigravity", name: "Antigravity", plan: agy.plan, email: agy.accountEmail, active: agy.ready)
+                aiAccountCard(source: .codex, iconName: "Codex", name: "Codex", plan: cdx.plan, email: cdx.accountEmail, active: cdx.ready)
+                if claude.isActive || !claude.categories.isEmpty {
+                    aiAccountCard(source: .claude, iconName: "Claude", name: "Claude Code", plan: claude.plan, email: claude.accountEmail, active: claude.ready)
+                }
+                if cursor.isActive || !cursor.categories.isEmpty {
+                    aiAccountCard(source: .cursor, iconName: "Cursor", name: "Grok Build", plan: cursor.plan, email: cursor.accountEmail, active: cursor.ready)
+                }
+                if copilot.isActive || !copilot.categories.isEmpty {
+                    aiAccountCard(source: .copilot, iconName: "GitHub Copilot", name: "Copilot", plan: copilot.plan, email: copilot.accountEmail, active: copilot.ready)
+                }
             }
             
-            // Model Remaining Quota Card (Dot-Matrix Numbers, 5h | 7d)
+            // Model Remaining Quota Card (Dot-Matrix Numbers, 5h | 7d — or Figma 215:4738 Centered Empty State)
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    Text("模型剩余额度")
+                    Text(hasAnyQuota ? "模型剩余额度" : "模型额度")
                         .font(.pingFangSC(13, weight: .semibold))
                         .foregroundColor(.white)
                         .frame(width: 240, alignment: .leading)
-                    Text("5 小时")
-                        .font(.pingFangSC(11))
-                        .foregroundColor(ThemeColors.textMuted)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("7 天")
-                        .font(.pingFangSC(11))
-                        .foregroundColor(ThemeColors.textMuted)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if hasAnyQuota {
+                        Text("5 小时")
+                            .font(.pingFangSC(11))
+                            .foregroundColor(ThemeColors.textMuted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("7 天")
+                            .font(.pingFangSC(11))
+                            .foregroundColor(ThemeColors.textMuted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 
-                Rectangle().fill(Color.white.opacity(0.04)).frame(height: 0.5)
-                
-                if agy.categories.isEmpty && cdx.categories.isEmpty { Text("暂无额度数据").foregroundColor(.secondary) }
-            ForEach(agy.categories) { cat in
-                    aiQuotaDetailRow(title: cat.categoryName.quotaLabel, provider: "Antigravity", windows: cat.windows)
+                if !hasAnyQuota {
+                    VStack(spacing: 14) {
+                        HStack(spacing: 12) {
+                            if let agyImg = AIStatusBarView.loadResourceImage(named: "Antigravity") {
+                                Image(nsImage: agyImg)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: 32, height: 32)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                            if let cdxImg = AIStatusBarView.loadResourceImage(named: "Codex") {
+                                Image(nsImage: cdxImg)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: 32, height: 32)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+                        
+                        Text("登录后即可查看模型额度")
+                            .font(.pingFangSC(15, weight: .semibold))
+                            .foregroundColor(.white)
+                        
+                        Text("在 Antigravity 或 Codex 中登录，再回到 Pulse。\n连接成功后，这里会显示各模型的剩余额度和重置时间。")
+                            .font(.pingFangSC(11.5, weight: .regular))
+                            .foregroundColor(ThemeColors.textMuted)
+                            .multilineTextAlignment(.center)
+                            .lineSpacing(4)
+                        
+                        Button(action: { quotaMgr.refreshAllLiveQuotas() }) {
+                            Text("重新检测")
+                                .font(.pingFangSC(12, weight: .medium))
+                                .foregroundColor(ThemeColors.accentPurple)
+                                .padding(.horizontal, 22)
+                                .padding(.vertical, 8)
+                                .background(ThemeColors.accentPurple.opacity(0.18), in: Capsule())
+                        }
+                        .buttonStyle(.springPress(scale: 0.96))
+                        .disableFocusRing()
+                        .padding(.top, 4)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 44)
+                } else {
                     Rectangle().fill(Color.white.opacity(0.04)).frame(height: 0.5)
-                }
-                
-                if let cdxCat = cdx.categories.first {
-                    aiQuotaDetailRow(title: cdxCat.categoryName.quotaLabel, provider: "Codex", windows: cdxCat.windows)
+                    
+                    ForEach(agy.categories) { cat in
+                        aiQuotaDetailRow(title: cat.categoryName.quotaLabel, provider: "Antigravity", windows: cat.windows)
+                        Rectangle().fill(Color.white.opacity(0.04)).frame(height: 0.5)
+                    }
+                    
+                    if let cdxCat = cdx.categories.first {
+                        aiQuotaDetailRow(title: cdxCat.categoryName.quotaLabel, provider: "Codex", windows: cdxCat.windows)
+                        if !claude.categories.isEmpty {
+                            Rectangle().fill(Color.white.opacity(0.04)).frame(height: 0.5)
+                        }
+                    }
+                    
+                    if let claudeCat = claude.categories.first {
+                        aiQuotaDetailRow(title: claudeCat.categoryName.quotaLabel, provider: "Claude Code", windows: claudeCat.windows)
+                        if !cursor.categories.isEmpty || !copilot.categories.isEmpty {
+                            Rectangle().fill(Color.white.opacity(0.04)).frame(height: 0.5)
+                        }
+                    }
+                    
+                    if let cursorCat = cursor.categories.first {
+                        aiQuotaDetailRow(title: cursorCat.categoryName.quotaLabel, provider: "Grok Build · 月度", windows: cursorCat.windows)
+                        if !copilot.categories.isEmpty {
+                            Rectangle().fill(Color.white.opacity(0.04)).frame(height: 0.5)
+                        }
+                    }
+                    
+                    if let copilotCat = copilot.categories.first {
+                        aiQuotaDetailRow(title: copilotCat.categoryName.quotaLabel, provider: "GitHub Copilot · 月度", windows: copilotCat.windows)
+                    }
                 }
             }
             .padding(20)
             .desktopCard()
             
-            // Other AI Services Footer Card
+            // Other AI Services Footer Card (Live auto-scanned quota coding tools)
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("其他 AI 服务")
+                    Text("自动扫描覆盖服务")
                         .font(.pingFangSC(13, weight: .semibold))
                         .foregroundColor(.white)
                     Spacer()
@@ -857,12 +1039,10 @@ struct PulseDetailWindowView: View {
                 }
                 
                 HStack(spacing: 12) {
-                    otherServiceChip(name: "Claude", status: claudeState)
-                    otherServiceChip(name: "DeepSeek", status: deepState)
-                    otherServiceChip(name: "Grok", status: "未接入")
-                    otherServiceChip(name: "Cursor", status: "未接入")
-                    otherServiceChip(name: "GitHub Copilot", status: "未接入")
-                    otherServiceChip(name: "Gemini CLI", status: "未接入")
+                    otherServiceChip(name: "Claude Code", status: claudeState)
+                    otherServiceChip(name: "Grok Build", status: cursorState)
+                    otherServiceChip(name: "GitHub Copilot", status: copilotState)
+                    otherServiceChip(name: "Gemini CLI", status: "规划中")
                 }
             }
             .padding(18)
@@ -870,7 +1050,7 @@ struct PulseDetailWindowView: View {
         }
     }
     
-    private func aiAccountCard(iconName: String, name: String, plan: String, email: String, active: Bool) -> some View {
+    private func aiAccountCard(source: ActiveAISource, iconName: String, name: String, plan: String, email: String, active: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 if let img = AIStatusBarView.loadResourceImage(named: iconName) {
@@ -880,25 +1060,37 @@ struct PulseDetailWindowView: View {
                     .font(.sfMono(14, weight: .bold))
                     .foregroundColor(.white)
                 Spacer()
-                Text(active ? "已连接" : "暂无额度数据")
+                Text(active ? "已连接" : "未连接")
                     .font(.pingFangSC(11, weight: .semibold))
-                    .foregroundColor(active ? ThemeColors.accentCyan : ThemeColors.accentOrange)
+                    .foregroundColor(active ? ThemeColors.accentCyan : ThemeColors.textMuted)
             }
-            HStack {
-                Text(plan)
-                    .font(.sfMono(12, weight: .medium))
-                    .foregroundColor(ThemeColors.textSecondary)
-                Spacer()
-                Button(action: { hideAccountEmail.toggle() }) {
-                    HStack(spacing: 4) {
-                        Text(hideAccountEmail ? "账号已隐藏" : email)
-                            .font(.pingFangSC(10.5))
-                            .foregroundColor(ThemeColors.textMuted)
-                            .lineLimit(1)
-                        Image(systemName: hideAccountEmail ? "eye.slash" : "eye")
-                            .font(.system(size: 10))
-                            .foregroundColor(ThemeColors.textMuted)
+            if active {
+                HStack {
+                    Text(plan)
+                        .font(.sfMono(12, weight: .medium))
+                        .foregroundColor(ThemeColors.textSecondary)
+                    Spacer()
+                    Button(action: { hideAccountEmail.toggle() }) {
+                        HStack(spacing: 4) {
+                            Text(hideAccountEmail ? "账号已隐藏" : email)
+                                .font(.pingFangSC(10.5))
+                                .foregroundColor(ThemeColors.textMuted)
+                                .lineLimit(1)
+                            Image(systemName: hideAccountEmail ? "eye.slash" : "eye")
+                                .font(.system(size: 10))
+                                .foregroundColor(ThemeColors.textMuted)
+                        }
                     }
+                    .buttonStyle(.plain)
+                    .disableFocusRing()
+                }
+            } else {
+                Button(action: {
+                    quotaMgr.openOrDownload(source)
+                }) {
+                    Text(quotaMgr.isAppInstalled(source) ? "打开应用并登录 ↗" : "下载应用 ↗")
+                        .font(.pingFangSC(11.5, weight: .medium))
+                        .foregroundColor(ThemeColors.accentPurple)
                 }
                 .buttonStyle(.plain)
                 .disableFocusRing()
@@ -911,7 +1103,7 @@ struct PulseDetailWindowView: View {
     
     private func aiQuotaDetailRow(title: String, provider: String, windows: [RollingWindowQuota]) -> some View {
         let w5 = windows.first(where: { $0.windowLabel == "5h" })
-        let w7 = windows.first(where: { $0.windowLabel == "7d" })
+        let w7 = windows.first(where: { $0.windowLabel == "7d" }) ?? windows.first(where: { $0.windowLabel == "30d" })
         
         return HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
@@ -974,9 +1166,11 @@ struct PulseDetailWindowView: View {
     }
     
     // MARK: - PAGE 5: 服务管理 (Service Management)
-    private var claudeState: String { quotaMgr.claudeProfile.isActive ? "已配置" : (ActiveAISource.claude.isDetectedOnMachine ? "已检测" : "未检测") }
+    private var claudeState: String { quotaMgr.claudeProfile.isActive ? "已连接" : (ActiveAISource.claude.isDetectedOnMachine ? "待登录" : "自动扫描") }
+    private var cursorState: String { quotaMgr.cursorProfile.isActive ? "已连接" : (ActiveAISource.cursor.isDetectedOnMachine ? "待登录" : "自动扫描") }
+    private var copilotState: String { quotaMgr.copilotProfile.isActive ? "已连接" : (ActiveAISource.copilot.isDetectedOnMachine ? "待登录" : "自动扫描") }
     private var deepState: String { quotaMgr.deepseekProfile.accountType.contains("检测到") ? "已检测" : "未检测" }
-    private var connected: Int { [quotaMgr.antigravityProfile,quotaMgr.codexProfile].filter { $0.ready }.count }
+    private var connected: Int { quotaMgr.connectedSources.count }
     private struct Service: Identifiable {
         let name, source, group, status: String
         let site: String?
@@ -994,73 +1188,38 @@ struct PulseDetailWindowView: View {
 
     @State private var serviceGroup = "全部"
     private static let directory: [Service] = [
-        Service("Cursor", "Anysphere", "编程", "cursor.com/dashboard"),
-        Service("GitHub Copilot", "GitHub", "编程", "github.com/settings/copilot"),
-        Service("Gemini CLI", "Google", "编程", "geminicli.com"),
-        Service("Grok", "xAI", "模型", "console.x.ai"),
-        Service("ChatGPT", "OpenAI", "助手", "chatgpt.com"),
-        Service("Gemini", "Google", "助手", "gemini.google.com"),
-        Service("Kimi", "月之暗面", "助手", "www.kimi.com"),
-        Service("通义千问", "阿里云", "助手", "www.qianwen.com"),
-        Service("豆包", "字节跳动", "助手", "www.doubao.com"),
-        Service("腾讯元宝", "腾讯", "助手", "yuanbao.tencent.com"),
-        Service("文心一言", "百度", "助手", "yiyan.baidu.com"),
-        Service("智谱清言", "智谱 AI", "助手", "chatglm.cn"),
-        Service("Perplexity", "Perplexity AI", "助手", "www.perplexity.ai"),
-        Service("Microsoft Copilot", "Microsoft", "助手", "copilot.microsoft.com"),
-        Service("Poe", "Quora", "助手", "poe.com"),
-        Service("NotebookLM", "Google", "助手", "notebooklm.google.com"),
-        Service("Windsurf", "Windsurf", "编程", "windsurf.com"),
-        Service("TRAE", "字节跳动", "编程", "www.trae.cn"),
-        Service("Kiro", "AWS", "编程", "kiro.dev"),
-        Service("Amazon Q Developer", "AWS", "编程", "aws.amazon.com/q/developer/"),
-        Service("Cline", "Cline", "编程", "cline.bot"),
-        Service("OpenCode", "Anomaly", "编程", "opencode.ai"),
-        Service("Replit", "Replit", "编程", "replit.com"),
-        Service("Augment Code", "Augment", "编程", "www.augmentcode.com"),
-        Service("Qoder", "Qoder", "编程", "qoder.com"),
-        Service("OpenAI API", "OpenAI", "模型", "platform.openai.com/usage"),
-        Service("Google AI Studio", "Google", "模型", "aistudio.google.com"),
-        Service("Moonshot API", "月之暗面", "模型", "platform.moonshot.cn"),
-        Service("智谱开放平台", "智谱 AI", "模型", "open.bigmodel.cn"),
-        Service("MiniMax", "MiniMax", "模型", "platform.minimaxi.com"),
-        Service("阿里云百炼", "阿里云", "模型", "bailian.console.aliyun.com"),
-        Service("火山方舟", "火山引擎", "模型", "www.volcengine.com/product/ark"),
-        Service("腾讯混元", "腾讯云", "模型", "hunyuan.tencent.com"),
-        Service("百度千帆", "百度智能云", "模型", "qianfan.cloud.baidu.com"),
-        Service("硅基流动", "SiliconFlow", "模型", "cloud.siliconflow.cn"),
-        Service("OpenRouter", "OpenRouter", "模型", "openrouter.ai/activity"),
-        Service("Mistral AI", "Mistral", "模型", "console.mistral.ai"),
-        Service("Groq", "Groq", "模型", "console.groq.com"),
-        Service("Together AI", "Together", "模型", "api.together.ai"),
-        Service("Hugging Face", "Hugging Face", "模型", "huggingface.co"),
-        Service("Midjourney", "Midjourney", "创作", "www.midjourney.com"),
-        Service("Adobe Firefly", "Adobe", "创作", "firefly.adobe.com"),
-        Service("可灵 AI", "快手", "创作", "klingai.com"),
-        Service("即梦 AI", "字节跳动", "创作", "jimeng.jianying.com"),
-        Service("Runway", "Runway", "创作", "app.runwayml.com"),
-        Service("Suno", "Suno", "创作", "suno.com"),
-        Service("ElevenLabs", "ElevenLabs", "创作", "elevenlabs.io"),
+        Service("Gemini CLI", "Google", "编程", "geminicli.com", status: "规划中"),
+        Service("Windsurf", "Windsurf", "编程", "windsurf.com", status: "规划中"),
     ]
 
     private var servicesPage: some View {
-        let agy = quotaMgr.antigravityProfile, cdx = quotaMgr.codexProfile
+        let agy = quotaMgr.antigravityProfile, cdx = quotaMgr.codexProfile, claude = quotaMgr.claudeProfile
+        let cursor = quotaMgr.cursorProfile, copilot = quotaMgr.copilotProfile
         let local = [
-            Service("Antigravity", agy.plan, "编程", status:agy.state),
-            Service("Codex", cdx.plan, "编程", status:cdx.state)
+            Service("Antigravity", agy.plan, "编程", "antigravity.google", status: agy.ready ? "已连接" : "自动扫描"),
+            Service("Codex", cdx.plan, "编程", "openai.com/codex", status: cdx.ready ? "已连接" : "自动扫描"),
+            Service("Claude Code", claude.ready ? claude.plan : "Anthropic", "编程", "claude.ai/code", status: claudeState),
+            Service("Grok Build", cursor.ready ? cursor.plan : "xAI / SpaceX", "编程", "cursor.com", status: cursorState),
+            Service("GitHub Copilot", copilot.ready ? copilot.plan : "GitHub", "编程", "github.com/settings/copilot", status: copilotState)
         ].sorted { $0.status == "已连接" && $1.status != "已连接" }
-        let services = local + [
-            Service("Claude","Anthropic","编程","code.claude.com/docs/en/overview",status:claudeState),
-            Service("DeepSeek","深度求索","模型","platform.deepseek.com",status:deepState)
-        ] + Self.directory
-        let rows = services.filter { serviceGroup == "全部" || $0.group == serviceGroup }
-        return VStack(alignment:.leading,spacing:16) {
+        let services = local + Self.directory
+        let rows = services
+        return VStack(alignment: .leading, spacing: 16) {
             HStack {
-                pageHeader(title:"服务管理",subtitle:"\(services.count) 个服务  /  \(connected) 个已连接")
+                pageHeader(title: "服务管理", subtitle: "\(services.count) 个支持滚动配额的编程服务  /  \(quotaMgr.connectedSources.count) 个已连接")
                 Spacer()
-                Picker("服务分类",selection:$serviceGroup) {
-                    ForEach(["全部","助手","编程","模型","创作"],id:\.self) { Text($0).tag($0) }
-                }.labelsHidden().pickerStyle(.segmented).frame(width:282)
+                Button(action: { quotaMgr.refreshAllLiveQuotas() }) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.clockwise").font(.system(size: 10.5))
+                        Text("重新检测").font(.pingFangSC(11.5, weight: .medium))
+                    }
+                    .foregroundColor(ThemeColors.textSecondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.springPress(scale: 0.96))
+                .disableFocusRing()
             }
             VStack(spacing:0) {
                 HStack(spacing:8) {
@@ -1496,7 +1655,65 @@ struct DesktopSettingsPageView: View {
                         
                         Rectangle().fill(Color.white.opacity(0.05)).frame(height: 0.5)
                         
-                        // Row 2: Pin Popover
+                        // Row 2: Auto-Scan Mode for Quota-Limited AI Tools
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(ThemeColors.accentCyan.opacity(0.14))
+                                    .frame(width: 30, height: 30)
+                                Image(systemName: "dot.radiowaves.left.and.right")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundColor(ThemeColors.accentCyan)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("自动扫描本机 AI 额度")
+                                    .font(.pingFangSC(13, weight: .medium))
+                                    .foregroundColor(.white)
+                                Text("自动发现 Antigravity、Codex、Claude Code、Grok Build 与 Copilot")
+                                    .font(.pingFangSC(11, weight: .regular))
+                                    .foregroundColor(ThemeColors.textMuted)
+                            }
+                            Spacer()
+                            Toggle("", isOn: $quotaMgr.autoScanEnabled)
+                                .toggleStyle(.switch)
+                                .tint(ThemeColors.accentPurple)
+                                .labelsHidden()
+                                .controlSize(.small)
+                        }
+                        .padding(.vertical, 11)
+                        
+                        Rectangle().fill(Color.white.opacity(0.05)).frame(height: 0.5)
+                        
+                        // Row 3: AI Menu Bar Capsule Auto-Visibility
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(ThemeColors.accentPurple.opacity(0.14))
+                                    .frame(width: 30, height: 30)
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundColor(ThemeColors.accentPurple)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("顶部显示 AI 额度胶囊")
+                                    .font(.pingFangSC(13, weight: .medium))
+                                    .foregroundColor(.white)
+                                Text("未登录任何智能体时自动隐藏，不占用菜单栏")
+                                    .font(.pingFangSC(11, weight: .regular))
+                                    .foregroundColor(ThemeColors.textMuted)
+                            }
+                            Spacer()
+                            Toggle("", isOn: $quotaMgr.showAIMenuCapsulePreference)
+                                .toggleStyle(.switch)
+                                .tint(ThemeColors.accentPurple)
+                                .labelsHidden()
+                                .controlSize(.small)
+                        }
+                        .padding(.vertical, 11)
+                        
+                        Rectangle().fill(Color.white.opacity(0.05)).frame(height: 0.5)
+                        
+                        // Row 3: Pin Popover
                         HStack(spacing: 12) {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -1525,7 +1742,7 @@ struct DesktopSettingsPageView: View {
                         
                         Rectangle().fill(Color.white.opacity(0.05)).frame(height: 0.5)
                         
-                        // Row 3: Manual Sync
+                        // Row 4: Manual Sync
                         HStack(spacing: 12) {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -1546,8 +1763,7 @@ struct DesktopSettingsPageView: View {
                             Spacer()
                             Button(action: {
                                 monitor.refreshSnapshot()
-                                quotaMgr.fetchAntigravityLiveDaemonQuota(force: true)
-                                quotaMgr.fetchCodexLiveQuota(force: true)
+                                quotaMgr.refreshAllLiveQuotas()
                                 withAnimation(.easeInOut(duration: 0.16)) { refreshedNotice = true }
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
                                     withAnimation(.easeInOut(duration: 0.2)) { refreshedNotice = false }
